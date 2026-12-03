@@ -272,16 +272,18 @@ impl App {
                 ui.separator();
                 ui.add_space(4.0);
                 let can_start = !pop.url.trim().is_empty();
-                if ui
-                    .add_enabled(
-                        can_start,
-                        egui::Button::new(egui::RichText::new("Start download").strong()).min_size(egui::vec2(ui.available_width(), 28.0)),
-                    )
-                    .clicked()
-                {
-                    start = true;
-                }
-                if ui.button("Cancel").clicked() {
+                let w = ui.available_width().max(120.0);
+                ui.vertical_centered(|ui| {
+                    ui.add_enabled_ui(can_start, |ui| {
+                        if ui
+                            .add_sized([w, 28.0], egui::Button::new(egui::RichText::new("Start download").strong()))
+                            .clicked()
+                        {
+                            start = true;
+                        }
+                    });
+                });
+                if ui.add_sized([w, 26.0], egui::Button::new("Cancel")).clicked() {
                     close = true;
                 }
                 ui.add_space(2.0);
@@ -394,6 +396,9 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(120));
+        // enforce dark theme + our visuals every frame
+        ctx.set_theme(egui::Theme::Dark);
+        ctx.set_visuals(theme());
 
         // ---- run-in-background: cancel close + hide, keep downloads + bridge alive ----
         if self.engine.settings().run_background && ctx.input(|i| i.viewport().close_requested()) {
