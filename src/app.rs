@@ -5,49 +5,52 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-// ---- project color scheme (matches logo) ----
-pub const C_BG: Color32 = Color32::from_rgb(0xEF, 0xE8, 0xDD); // EFE8DD
-pub const C_LIGHT: Color32 = Color32::from_rgb(0x76, 0xAB, 0xAE); // 76ABAE
-pub const C_PRIMARY: Color32 = Color32::from_rgb(0xFF, 0x57, 0x22); // FF5722
-pub const C_DARK: Color32 = Color32::from_rgb(0x30, 0x38, 0x41); // 303841
+// ---- dark theme, 3-color palette (matches logo) ----
+pub const C_BG: Color32 = Color32::from_rgb(0x07, 0x1B, 0x2B); // 071B2B dark navy background
+pub const C_LIGHT: Color32 = Color32::from_rgb(0xEF, 0xE8, 0xDD); // EFE8DD cream text
+pub const C_PRIMARY: Color32 = Color32::from_rgb(0xFF, 0x57, 0x22); // FF5722 orange accent
+// alias kept for readability; dark text on orange
+pub const C_DARK: Color32 = C_BG;
 
-/// Build egui visuals from the OpenDownloader palette.
+/// Build egui visuals: dark mode + 3-color palette.
+/// `C_BG` background, `C_LIGHT` text, `C_PRIMARY` orange accent (title + progress + active).
 pub fn theme() -> egui::Visuals {
-    let mut v = egui::Visuals::light();
+    let mut v = egui::Visuals::dark();
     v.panel_fill = C_BG;
     v.window_fill = C_BG;
-    v.faint_bg_color = C_LIGHT;
+    v.faint_bg_color = C_BG;
     v.extreme_bg_color = C_BG;
-    v.window_stroke = egui::Stroke::new(1.0_f32, C_LIGHT);
-    v.override_text_color = Some(C_DARK);
+    v.window_stroke = egui::Stroke::new(1.0_f32, C_PRIMARY);
+    v.override_text_color = Some(C_LIGHT);
     v.hyperlink_color = C_PRIMARY;
+    // progress bar + selection = orange
     v.selection.bg_fill = C_PRIMARY;
-    v.selection.stroke = egui::Stroke::new(1.0_f32, C_DARK);
+    v.selection.stroke = egui::Stroke::new(1.0_f32, C_LIGHT);
 
     v.widgets.noninteractive.bg_fill = C_BG;
     v.widgets.noninteractive.weak_bg_fill = C_BG;
     v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, C_LIGHT);
-    v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, C_DARK);
+    v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, C_LIGHT);
 
-    v.widgets.inactive.bg_fill = C_LIGHT;
-    v.widgets.inactive.weak_bg_fill = C_LIGHT;
+    v.widgets.inactive.bg_fill = C_BG;
+    v.widgets.inactive.weak_bg_fill = C_BG;
     v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, C_LIGHT);
-    v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, C_DARK);
+    v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, C_LIGHT);
 
-    v.widgets.hovered.bg_fill = C_LIGHT;
-    v.widgets.hovered.weak_bg_fill = C_LIGHT;
+    v.widgets.hovered.bg_fill = C_BG;
+    v.widgets.hovered.weak_bg_fill = C_BG;
     v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, C_PRIMARY);
-    v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, C_DARK);
+    v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, C_LIGHT);
 
     v.widgets.active.bg_fill = C_PRIMARY;
     v.widgets.active.weak_bg_fill = C_PRIMARY;
     v.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, C_PRIMARY);
     v.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, Color32::WHITE);
 
-    v.widgets.open.bg_fill = C_LIGHT;
-    v.widgets.open.weak_bg_fill = C_LIGHT;
+    v.widgets.open.bg_fill = C_BG;
+    v.widgets.open.weak_bg_fill = C_BG;
     v.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, C_PRIMARY);
-    v.widgets.open.fg_stroke = egui::Stroke::new(1.0_f32, C_DARK);
+    v.widgets.open.fg_stroke = egui::Stroke::new(1.0_f32, C_LIGHT);
 
     v
 }
@@ -89,6 +92,33 @@ fn list_subdirs(dir: &std::path::Path) -> Vec<SubDir> {
         }
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
+/// Mounted drives / external volumes + common roots for picking external destinations.
+fn list_mounts() -> Vec<SubDir> {
+    let mut out = vec![SubDir { name: "/ (root)".into(), path: PathBuf::from("/") }];
+    if let Some(h) = dirs::home_dir() {
+        out.push(SubDir { name: "Home".into(), path: h });
+    }
+    if let Some(d) = dirs::download_dir() {
+        out.push(SubDir { name: "Downloads".into(), path: d });
+    }
+    for base in ["/mnt", "/media", "/run/media"] {
+        let b = PathBuf::from(base);
+        if b.is_dir() {
+            out.push(SubDir { name: base.into(), path: b.clone() });
+        }
+        for s in list_subdirs(&b) {
+            out.push(s);
+        }
+    }
+    if let Some(user) = std::env::var_os("USER") {
+        let p = PathBuf::from("/run/media").join(user);
+        for s in list_subdirs(&p) {
+            out.push(s);
+        }
+    }
     out
 }
 
@@ -191,7 +221,8 @@ impl App {
             .collapsible(false)
             .resizable(true)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .default_width(560.0)
+            .default_width(440.0)
+            .max_width(520.0)
             .show(ctx, |ui| {
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new(format!("Source: {}", pop.source)).weak());
@@ -240,15 +271,19 @@ impl App {
 
                 ui.separator();
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let can_start = !pop.url.trim().is_empty();
-                    if ui.add_enabled(can_start, egui::Button::new(egui::RichText::new("Start download").strong())).clicked() {
-                        start = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
-                });
+                let can_start = !pop.url.trim().is_empty();
+                if ui
+                    .add_enabled(
+                        can_start,
+                        egui::Button::new(egui::RichText::new("Start download").strong()).min_size(egui::vec2(ui.available_width(), 28.0)),
+                    )
+                    .clicked()
+                {
+                    start = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
                 ui.add_space(2.0);
             });
 
@@ -271,7 +306,8 @@ impl App {
             .collapsible(false)
             .resizable(true)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .default_width(480.0)
+            .default_width(440.0)
+            .max_width(520.0)
             .show(ctx, |ui| {
                 ui.label(egui::RichText::new("Current folder").strong());
                 ui.label(egui::RichText::new(fb.current.to_string_lossy().to_string()).monospace());
@@ -281,6 +317,9 @@ impl App {
                         if let Some(p) = fb.current.parent() {
                             fb.current = p.to_path_buf();
                         }
+                    }
+                    if ui.button("Root /").clicked() {
+                        fb.current = PathBuf::from("/");
                     }
                     if ui.button("Home").clicked() {
                         if let Some(h) = dirs::home_dir() {
@@ -294,7 +333,16 @@ impl App {
                     }
                 });
                 ui.separator();
-                egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, false]).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, false]).show(ui, |ui| {
+                    // mounted drives / external volumes
+                    ui.label(egui::RichText::new("Drives & mounts").strong());
+                    for m in list_mounts() {
+                        if ui.selectable_label(false, format!("💾 {}", m.name)).clicked() {
+                            fb.current = m.path;
+                        }
+                    }
+                    ui.separator();
+                    ui.label(egui::RichText::new("Folders").strong());
                     let subs = list_subdirs(&fb.current);
                     if subs.is_empty() {
                         ui.label(egui::RichText::new("(no subfolders)").weak());
