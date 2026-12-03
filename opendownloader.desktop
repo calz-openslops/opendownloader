@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=OpenDownloader
+GenericName=Download Manager
+Comment=Fast, robust, multithreaded downloader
+Exec=opendownloader
+Icon=opendownloader
+Terminal=false
+Categories=Network;FileTransfer;Utility;
+Keywords=download;downloader;http;manager;
+StartupNotify=true

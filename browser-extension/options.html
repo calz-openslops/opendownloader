@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>OpenDownloader settings</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 560px; margin: 24px auto; padding: 0 16px; }
+    label { display: block; margin: 14px 0 4px; font-weight: 600; }
+    input[type=text], input[type=number] { width: 100%; box-sizing: border-box; padding: 7px; }
+    .hint { color: #666; font-size: 12px; margin-top: 4px; }
+    button { margin-top: 16px; padding: 8px 14px; cursor: pointer; }
+    #saved { color: #137333; margin-left: 10px; }
+  </style>
+</head>
+<body>
+  <h1>OpenDownloader settings</h1>
+
+  <label for="port">Bridge port</label>
+  <input type="number" id="port" value="7377" min="1" max="65535" />
+  <div class="hint">The local port OpenDownloader listens on. See
+    <code>~/.config/opendownloader/bridge.json</code> (or <code>OPENDOWNLOADER_PORT</code>).</div>
+
+  <label for="token">Shared token (optional)</label>
+  <input type="text" id="token" placeholder="leave empty unless you set OPENDOWNLOADER_TOKEN" />
+  <div class="hint">Sent as <code>X-OpenDownloader-Token</code>. Only needed if the app requires it.</div>
+
+  <label><input type="checkbox" id="autoIntercept" /> Intercept normal browser downloads</label>
+  <div class="hint">Cancel the browser's own download and hand the link to OpenDownloader instead. Off by default.</div>
+
+  <label><input type="checkbox" id="forwardCookies" checked /> Forward cookies</label>
+  <div class="hint">Send the site's cookies with the request so logged-in downloads work. They go only to your local app.</div>
+
+  <button id="save">Save</button><span id="saved"></span>
+  <script src="options.js"></script>
+</body>
+</html>
