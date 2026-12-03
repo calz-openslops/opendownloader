@@ -9,3 +9,4 @@ Terminal=false
 Categories=Network;FileTransfer;Utility;
 Keywords=download;downloader;http;manager;
 StartupNotify=true
+StartupWMClass=opendownloader

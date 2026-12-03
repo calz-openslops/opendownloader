@@ -86,6 +86,7 @@ pub struct App {
     // popup
     add_popup: Option<AddPopup>,
     pending: Vec<AddOptions>,
+    folder_rx: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
 }
 
 impl App {
@@ -107,6 +108,7 @@ impl App {
             show_settings: false,
             add_popup: None,
             pending: Vec::new(),
+            folder_rx: None,
         }
     }
 
@@ -185,13 +187,24 @@ impl App {
                         } else {
                             pop.dest_dir.clone()
                         };
-                        let mut dlg = rfd::FileDialog::new().set_title("Choose download folder");
-                        if !start_dir.is_empty() {
-                            dlg = dlg.set_directory(start_dir);
-                        }
-                        if let Some(folder) = dlg.pick_folder() {
-                            pop.dest_dir = folder.to_string_lossy().to_string();
-                        }
+                        // Run the folder picker on its own thread (NOT inside egui's main
+                        // thread / tokio runtime) and catch any panic so the app can't die.
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let ctx2 = ctx.clone();
+                        std::thread::spawn(move || {
+                            let chosen = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                let mut dlg = rfd::FileDialog::new().set_title("Choose download folder");
+                                if !start_dir.trim().is_empty() {
+                                    dlg = dlg.set_directory(start_dir);
+                                }
+                                dlg.pick_folder()
+                            }))
+                            .ok()
+                            .flatten();
+                            let _ = tx.send(chosen);
+                            ctx2.request_repaint();
+                        });
+                        self.folder_rx = Some(rx);
                     }
                     if ui.button("Use default").clicked() {
                         pop.dest_dir = self.default_dest();
@@ -362,6 +375,18 @@ impl eframe::App for App {
             });
             ui.add_space(2.0);
         });
+
+        // apply async folder-picker result
+        if let Some(rx) = &self.folder_rx {
+            if let Ok(choice) = rx.try_recv() {
+                if let Some(folder) = choice {
+                    if let Some(pop) = &mut self.add_popup {
+                        pop.dest_dir = folder.to_string_lossy().to_string();
+                    }
+                }
+                self.folder_rx = None;
+            }
+        }
 
         // popup last (on top)
         self.render_popup(ctx);
