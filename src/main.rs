@@ -12,6 +12,18 @@ fn main() -> anyhow::Result<()> {
     let config_dir = dirs::config_dir().unwrap_or_else(|| std::path::PathBuf::from(".")).join("opendownloader");
     std::fs::create_dir_all(&config_dir).ok();
 
+    let port = std::env::var("OPENDOWNLOADER_PORT")
+        .ok()
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(bridge::DEFAULT_PORT);
+    let token = std::env::var("OPENDOWNLOADER_TOKEN").ok().filter(|s| !s.is_empty());
+
+    // single-instance: if already running, ask it to show its window and exit
+    if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        request_show(port);
+        return Ok(());
+    }
+
     let engine = {
         let _guard = rt.enter();
         Engine::new(rt.handle().clone(), config_dir.clone())
@@ -20,12 +32,7 @@ fn main() -> anyhow::Result<()> {
     // browser-extension bridge on 127.0.0.1
     {
         let _guard = rt.enter();
-        let port = std::env::var("OPENDOWNLOADER_PORT")
-            .ok()
-            .and_then(|s| s.parse::<u16>().ok())
-            .unwrap_or(bridge::DEFAULT_PORT);
-        let token = std::env::var("OPENDOWNLOADER_TOKEN").ok().filter(|s| !s.is_empty());
-        bridge::spawn(engine.clone(), port, token, config_dir.clone());
+        bridge::spawn(engine.clone(), port, token.clone(), config_dir.clone());
     }
 
     // GUI on the main thread; keep `rt` alive for networking
@@ -59,4 +66,13 @@ fn load_icon() -> Option<egui::IconData> {
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     let (w, h) = img.dimensions();
     Some(egui::IconData { rgba: img.into_raw(), width: w, height: h })
+}
+
+/// Tell an already-running instance to show + focus its window.
+fn request_show(port: u16) {
+    if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+        use std::io::Write;
+        let _ = stream.write_all(b"GET /show HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n");
+        let _ = stream.flush();
+    }
 }

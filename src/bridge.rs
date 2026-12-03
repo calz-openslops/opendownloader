@@ -96,6 +96,10 @@ fn handle_request(mut req: Request, engine: &Engine, token: Option<&str>) {
             });
             let _ = req.respond(cors(json_response(200, &body)));
         }
+        (Method::Get, "/show") | (Method::Post, "/show") => {
+            engine.request_show();
+            let _ = req.respond(cors(json_response(200, &serde_json::json!({"ok": true}))));
+        }
         (Method::Get, "/status") => {
             let list = engine.list();
             let _ = req.respond(cors(json_response(200, &serde_json::to_value(list).unwrap_or(Value::Null))));

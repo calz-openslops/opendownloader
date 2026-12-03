@@ -1,5 +1,5 @@
-It worked in the first try nice!
-Anyway let make some improvement and UI updating.
-1. let use icon image in the folder icons as project icon both app and extension
-2. Update UI color scheme with this color: F9F7F7,DBE2EF,3F72AF,112D4E
-3. Add popup windows for download direct from browser or copy pasted link, so user can select folder location for dowload file.
+Windows popup still bug
+1. when click on select location the app completely close
+2. the popup window itself text also kinda off you can check reference in screenshot folder
+3. I kinda not love the color theme so much let change to this to match with logo: EFE8DD,303841,FF5722,76ABAE
+4. Implementing auto-startup and run on the background so the downloader still active. add turn them on/off optional in setting

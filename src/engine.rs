@@ -2,7 +2,7 @@ use crate::retry::RetryPolicy;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
@@ -86,6 +86,12 @@ pub struct Settings {
     pub retry_max_attempts: u32,
     pub retry_base_ms: u64,
     pub retry_max_ms: u64,
+    /// Start on login (XDG autostart).
+    #[serde(default)]
+    pub auto_start: bool,
+    /// Keep running in background; closing window hides it, downloads + bridge stay active.
+    #[serde(default)]
+    pub run_background: bool,
 }
 
 impl Default for Settings {
@@ -101,6 +107,8 @@ impl Default for Settings {
             retry_max_attempts: 5,
             retry_base_ms: 500,
             retry_max_ms: 30_000,
+            auto_start: false,
+            run_background: false,
         }
     }
 }
@@ -115,6 +123,7 @@ pub(crate) struct Inner {
     pub settings: Mutex<Settings>,
     pub permits: Arc<Semaphore>,
     pub pending: Mutex<Vec<AddOptions>>,
+    pub show_request: AtomicBool,
     pub config_dir: PathBuf,
 }
 
@@ -167,6 +176,7 @@ impl Engine {
             settings: Mutex::new(settings),
             permits: Arc::new(Semaphore::new(max_concurrent)),
             pending: Mutex::new(Vec::new()),
+            show_request: AtomicBool::new(false),
             config_dir,
         });
         Engine { inner }
@@ -289,6 +299,28 @@ impl Engine {
         std::mem::take(&mut *self.inner.pending.lock().unwrap())
     }
 
+    /// Request the GUI to show/focus the window (e.g. from `/show` or single-instance relaunch).
+    pub fn request_show(&self) {
+        self.inner.show_request.store(true, Ordering::SeqCst);
+    }
+
+    pub fn take_show_request(&self) -> bool {
+        self.inner.show_request.swap(false, Ordering::SeqCst)
+    }
+
+    /// Enable/disable auto-startup at login (writes/removes `~/.config/autostart/opendownloader.desktop`).
+    pub fn set_auto_start(&self, enabled: bool) {
+        self.inner.settings.lock().unwrap().auto_start = enabled;
+        self.inner.save_settings();
+        apply_autostart(enabled);
+    }
+
+    /// Keep running in background when window is closed.
+    pub fn set_run_background(&self, enabled: bool) {
+        self.inner.settings.lock().unwrap().run_background = enabled;
+        self.inner.save_settings();
+    }
+
     pub fn clear_finished(&self) {
         self.inner.downloads.lock().unwrap().retain(|d| d.status.is_active() || d.status == Status::Paused);
     }
@@ -359,4 +391,23 @@ pub fn now_unix() -> u64 {
 fn load_settings(config_dir: &std::path::Path) -> Option<Settings> {
     let data = std::fs::read(config_dir.join("settings.json")).ok()?;
     serde_json::from_slice(&data).ok()
+}
+
+/// Write or remove the XDG autostart entry.
+pub fn apply_autostart(enabled: bool) {
+    let Some(config) = dirs::config_dir() else { return };
+    let dir = config.join("autostart");
+    let path = dir.join("opendownloader.desktop");
+    if enabled {
+        let _ = std::fs::create_dir_all(&dir);
+        let exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| "opendownloader".to_string());
+        let contents = format!(
+            "[Desktop Entry]\nType=Application\nName=OpenDownloader\nExec={exe}\nIcon=opendownloader\nTerminal=false\nCategories=Network;FileTransfer;Utility;\nX-GNOME-Autostart-enabled=true\n"
+        );
+        let _ = std::fs::write(&path, contents);
+    } else {
+        let _ = std::fs::remove_file(&path);
+    }
 }

@@ -5,11 +5,11 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-// ---- project color scheme ----
-pub const C_BG: Color32 = Color32::from_rgb(0xF9, 0xF7, 0xF7); // F9F7F7
-pub const C_LIGHT: Color32 = Color32::from_rgb(0xDB, 0xE2, 0xEF); // DBE2EF
-pub const C_PRIMARY: Color32 = Color32::from_rgb(0x3F, 0x72, 0xAF); // 3F72AF
-pub const C_DARK: Color32 = Color32::from_rgb(0x11, 0x2D, 0x4E); // 112D4E
+// ---- project color scheme (matches logo) ----
+pub const C_BG: Color32 = Color32::from_rgb(0xEF, 0xE8, 0xDD); // EFE8DD
+pub const C_LIGHT: Color32 = Color32::from_rgb(0x76, 0xAB, 0xAE); // 76ABAE
+pub const C_PRIMARY: Color32 = Color32::from_rgb(0xFF, 0x57, 0x22); // FF5722
+pub const C_DARK: Color32 = Color32::from_rgb(0x30, 0x38, 0x41); // 303841
 
 /// Build egui visuals from the OpenDownloader palette.
 pub fn theme() -> egui::Visuals {
@@ -17,38 +17,33 @@ pub fn theme() -> egui::Visuals {
     v.panel_fill = C_BG;
     v.window_fill = C_BG;
     v.faint_bg_color = C_LIGHT;
-    v.extreme_bg_color = C_LIGHT;
+    v.extreme_bg_color = C_BG;
     v.window_stroke = egui::Stroke::new(1.0_f32, C_LIGHT);
     v.override_text_color = Some(C_DARK);
     v.hyperlink_color = C_PRIMARY;
     v.selection.bg_fill = C_PRIMARY;
     v.selection.stroke = egui::Stroke::new(1.0_f32, C_DARK);
 
-    // noninteractive (labels, separators)
     v.widgets.noninteractive.bg_fill = C_BG;
     v.widgets.noninteractive.weak_bg_fill = C_BG;
     v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, C_LIGHT);
     v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, C_DARK);
 
-    // inactive controls
     v.widgets.inactive.bg_fill = C_LIGHT;
     v.widgets.inactive.weak_bg_fill = C_LIGHT;
     v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, C_LIGHT);
     v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, C_DARK);
 
-    // hovered
     v.widgets.hovered.bg_fill = C_LIGHT;
     v.widgets.hovered.weak_bg_fill = C_LIGHT;
     v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, C_PRIMARY);
     v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, C_DARK);
 
-    // active / pressed
     v.widgets.active.bg_fill = C_PRIMARY;
     v.widgets.active.weak_bg_fill = C_PRIMARY;
     v.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, C_PRIMARY);
     v.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, Color32::WHITE);
 
-    // open menus
     v.widgets.open.bg_fill = C_LIGHT;
     v.widgets.open.weak_bg_fill = C_LIGHT;
     v.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, C_PRIMARY);
@@ -70,6 +65,33 @@ struct AddPopup {
     source: &'static str,
 }
 
+#[derive(Clone)]
+struct FolderBrowser {
+    current: PathBuf,
+}
+
+struct SubDir {
+    name: String,
+    path: PathBuf,
+}
+
+fn list_subdirs(dir: &std::path::Path) -> Vec<SubDir> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if !name.starts_with('.') {
+                    out.push(SubDir { name, path: p });
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
 pub struct App {
     engine: Engine,
     new_url: String,
@@ -80,13 +102,14 @@ pub struct App {
     retry_max_attempts: u32,
     retry_base_ms: u64,
     retry_max_ms: u64,
+    auto_start: bool,
+    run_background: bool,
     samples: HashMap<u64, (Instant, u64)>,
     speeds: HashMap<u64, f64>,
     show_settings: bool,
-    // popup
     add_popup: Option<AddPopup>,
     pending: Vec<AddOptions>,
-    folder_rx: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
+    folder_browser: Option<FolderBrowser>,
 }
 
 impl App {
@@ -103,12 +126,14 @@ impl App {
             retry_max_attempts: s.retry_max_attempts,
             retry_base_ms: s.retry_base_ms,
             retry_max_ms: s.retry_max_ms,
+            auto_start: s.auto_start,
+            run_background: s.run_background,
             samples: HashMap::new(),
             speeds: HashMap::new(),
             show_settings: false,
             add_popup: None,
             pending: Vec::new(),
-            folder_rx: None,
+            folder_browser: None,
         }
     }
 
@@ -168,62 +193,122 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .default_width(560.0)
             .show(ctx, |ui| {
-                ui.label(egui::RichText::new(format!("source: {}", pop.source)).weak());
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(format!("Source: {}", pop.source)).weak());
                 ui.separator();
+                ui.add_space(4.0);
 
-                ui.label("Download link:");
+                ui.label(egui::RichText::new("Download link").strong());
                 ui.add(egui::TextEdit::singleline(&mut pop.url).desired_width(f32::INFINITY).hint_text("https://…"));
+                ui.add_space(4.0);
 
-                ui.label("Output filename (optional):");
-                ui.add(egui::TextEdit::singleline(&mut pop.filename).desired_width(f32::INFINITY).hint_text("leave empty to use server name"));
+                ui.label(egui::RichText::new("Output filename").strong());
+                ui.label(egui::RichText::new("optional — leave empty to use the server's name").weak().small());
+                ui.add(egui::TextEdit::singleline(&mut pop.filename).desired_width(f32::INFINITY));
+                ui.add_space(4.0);
 
                 ui.separator();
-                ui.label("Save to folder:");
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Save to folder").strong());
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut pop.dest_dir).desired_width(f32::INFINITY));
                     if ui.button("Browse…").clicked() {
-                        let start_dir = if pop.dest_dir.trim().is_empty() {
-                            self.default_dest()
+                        let start = if pop.dest_dir.trim().is_empty() { self.default_dest() } else { pop.dest_dir.clone() };
+                        let cur = if std::path::Path::new(start.trim()).is_dir() {
+                            PathBuf::from(start.trim())
                         } else {
-                            pop.dest_dir.clone()
+                            dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
                         };
-                        // Run the folder picker on its own thread (NOT inside egui's main
-                        // thread / tokio runtime) and catch any panic so the app can't die.
-                        let (tx, rx) = std::sync::mpsc::channel();
-                        let ctx2 = ctx.clone();
-                        std::thread::spawn(move || {
-                            let chosen = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                let mut dlg = rfd::FileDialog::new().set_title("Choose download folder");
-                                if !start_dir.trim().is_empty() {
-                                    dlg = dlg.set_directory(start_dir);
-                                }
-                                dlg.pick_folder()
-                            }))
-                            .ok()
-                            .flatten();
-                            let _ = tx.send(chosen);
-                            ctx2.request_repaint();
-                        });
-                        self.folder_rx = Some(rx);
+                        self.folder_browser = Some(FolderBrowser { current: cur });
                     }
                     if ui.button("Use default").clicked() {
                         pop.dest_dir = self.default_dest();
                     }
                 });
+                ui.add_space(4.0);
 
                 ui.horizontal(|ui| {
                     ui.label("Connections:");
                     ui.add(egui::DragValue::new(&mut pop.connections).range(1..=64));
                 });
+                ui.add_space(4.0);
 
-                ui.label("SHA-256 (optional, verify integrity):");
+                ui.label(egui::RichText::new("SHA-256").strong());
+                ui.label(egui::RichText::new("optional integrity check").weak().small());
                 ui.add(egui::TextEdit::singleline(&mut pop.sha256).desired_width(f32::INFINITY).hint_text("hex digest"));
+                ui.add_space(4.0);
 
                 ui.separator();
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let can_start = !pop.url.trim().is_empty();
-                    if ui.add_enabled(can_start, egui::Button::new("Start download")).clicked() {
+                    if ui.add_enabled(can_start, egui::Button::new(egui::RichText::new("Start download").strong())).clicked() {
                         start = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+                ui.add_space(2.0);
+            });
+
+        if start {
+            self.start_popup_download(&pop);
+        } else if !close {
+            self.add_popup = Some(pop);
+        }
+    }
+
+    fn render_folder_browser(&mut self, ctx: &egui::Context) {
+        if self.folder_browser.is_none() {
+            return;
+        }
+        let mut fb = self.folder_browser.take().unwrap();
+        let mut choose = false;
+        let mut close = false;
+
+        egui::Window::new("Choose download folder")
+            .collapsible(false)
+            .resizable(true)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(480.0)
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new("Current folder").strong());
+                ui.label(egui::RichText::new(fb.current.to_string_lossy().to_string()).monospace());
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Up").clicked() {
+                        if let Some(p) = fb.current.parent() {
+                            fb.current = p.to_path_buf();
+                        }
+                    }
+                    if ui.button("Home").clicked() {
+                        if let Some(h) = dirs::home_dir() {
+                            fb.current = h;
+                        }
+                    }
+                    if ui.button("Downloads").clicked() {
+                        if let Some(d) = dirs::download_dir() {
+                            fb.current = d;
+                        }
+                    }
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, false]).show(ui, |ui| {
+                    let subs = list_subdirs(&fb.current);
+                    if subs.is_empty() {
+                        ui.label(egui::RichText::new("(no subfolders)").weak());
+                    }
+                    for sub in subs {
+                        if ui.selectable_label(false, format!("📁 {}", sub.name)).clicked() {
+                            fb.current = sub.path;
+                        }
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button(egui::RichText::new("Select this folder").strong()).clicked() {
+                        choose = true;
                     }
                     if ui.button("Cancel").clicked() {
                         close = true;
@@ -231,10 +316,12 @@ impl App {
                 });
             });
 
-        if start {
-            self.start_popup_download(&pop);
+        if choose {
+            if let Some(pop) = &mut self.add_popup {
+                pop.dest_dir = fb.current.to_string_lossy().to_string();
+            }
         } else if !close {
-            self.add_popup = Some(pop);
+            self.folder_browser = Some(fb);
         }
     }
 
@@ -260,7 +347,18 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(120));
 
-        // pull any downloads requested from the browser bridge; show popup
+        // ---- run-in-background: cancel close + hide, keep downloads + bridge alive ----
+        if self.engine.settings().run_background && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+        // restore window on request (e.g. `/show` or single-instance relaunch)
+        if self.engine.take_show_request() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+
+        // pull downloads requested from the browser bridge; show popup
         for opts in self.engine.drain_pending() {
             self.pending.push(opts);
         }
@@ -338,6 +436,16 @@ impl eframe::App for App {
                         self.engine.set_retry(self.retry_max_attempts, self.retry_base_ms, self.retry_max_ms);
                     }
                 });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut self.auto_start, "Start on login (auto-startup)").changed() {
+                        self.engine.set_auto_start(self.auto_start);
+                    }
+                    if ui.checkbox(&mut self.run_background, "Run in background (keep active when window closed)").changed() {
+                        self.engine.set_run_background(self.run_background);
+                    }
+                });
+                ui.separator();
                 if ui.button("Clear finished").clicked() {
                     self.engine.clear_finished();
                 }
@@ -376,20 +484,9 @@ impl eframe::App for App {
             ui.add_space(2.0);
         });
 
-        // apply async folder-picker result
-        if let Some(rx) = &self.folder_rx {
-            if let Ok(choice) = rx.try_recv() {
-                if let Some(folder) = choice {
-                    if let Some(pop) = &mut self.add_popup {
-                        pop.dest_dir = folder.to_string_lossy().to_string();
-                    }
-                }
-                self.folder_rx = None;
-            }
-        }
-
-        // popup last (on top)
+        // popups on top
         self.render_popup(ctx);
+        self.render_folder_browser(ctx);
     }
 }
 
