@@ -114,6 +114,7 @@ pub(crate) struct Inner {
     pub next_id: AtomicU64,
     pub settings: Mutex<Settings>,
     pub permits: Arc<Semaphore>,
+    pub pending: Mutex<Vec<AddOptions>>,
     pub config_dir: PathBuf,
 }
 
@@ -165,6 +166,7 @@ impl Engine {
             next_id: AtomicU64::new(1),
             settings: Mutex::new(settings),
             permits: Arc::new(Semaphore::new(max_concurrent)),
+            pending: Mutex::new(Vec::new()),
             config_dir,
         });
         Engine { inner }
@@ -275,6 +277,16 @@ impl Engine {
         self.inner.downloads.lock().unwrap().retain(|d| d.id != id);
         self.inner.controls.lock().unwrap().remove(&id);
         self.inner.tasks.lock().unwrap().remove(&id);
+    }
+
+    /// Queue a download request for the GUI to show a "choose folder" popup (does NOT auto-start).
+    pub fn push_pending(&self, opts: AddOptions) {
+        self.inner.pending.lock().unwrap().push(opts);
+    }
+
+    /// Take all pending add-requests (e.g. from the browser bridge).
+    pub fn drain_pending(&self) -> Vec<AddOptions> {
+        std::mem::take(&mut *self.inner.pending.lock().unwrap())
     }
 
     pub fn clear_finished(&self) {

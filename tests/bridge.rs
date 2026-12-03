@@ -86,3 +86,32 @@ async fn bridge_ping_add_status() {
     let status: serde_json::Value = client.get(format!("{base}/status")).send().await.unwrap().json().await.unwrap();
     assert!(status.is_array());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn request_queues_pending_popup() {
+    let cfg = tmpdir("cfg");
+    let engine = Engine::new(tokio::runtime::Handle::current(), tmpdir("eng"));
+    let base_port = 17388u16;
+    bridge::spawn(engine.clone(), base_port, None, cfg.clone());
+    for _ in 0..100 {
+        if cfg.join("bridge.json").exists() { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(3)).build().unwrap();
+    let base = format!("http://127.0.0.1:{base_port}");
+
+    let resp: serde_json::Value = client
+        .post(format!("{base}/request"))
+        .json(&serde_json::json!({"url": "http://example.com/file.zip", "referrer": "http://example.com/", "connections": 6}))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(resp["ok"], true);
+
+    let pending = engine.drain_pending();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].url, "http://example.com/file.zip");
+    assert_eq!(pending[0].connections, Some(6));
+    // /request does NOT auto-start a download
+    assert!(engine.list().is_empty());
+    // drained
+    assert!(engine.drain_pending().is_empty());
+}

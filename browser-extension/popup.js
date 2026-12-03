@@ -35,7 +35,7 @@ document.getElementById("addTab").addEventListener("click", async () => {
   const headers = { "Content-Type": "application/json" };
   if (cfg.token) headers["X-OpenDownloader-Token"] = cfg.token;
   try {
-    await fetch(`http://127.0.0.1:${cfg.port}/add`, {
+    await fetch(`http://127.0.0.1:${cfg.port}/request`, {
       method: "POST", headers, body: JSON.stringify({ url, referrer: url }),
     });
     window.close();

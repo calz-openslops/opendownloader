@@ -1,12 +1,78 @@
-use crate::engine::{DownloadSnapshot, Engine, Status};
+use crate::engine::{AddOptions, DownloadSnapshot, Engine, Status};
 use eframe::egui;
+use eframe::egui::Color32;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
+
+// ---- project color scheme ----
+pub const C_BG: Color32 = Color32::from_rgb(0xF9, 0xF7, 0xF7); // F9F7F7
+pub const C_LIGHT: Color32 = Color32::from_rgb(0xDB, 0xE2, 0xEF); // DBE2EF
+pub const C_PRIMARY: Color32 = Color32::from_rgb(0x3F, 0x72, 0xAF); // 3F72AF
+pub const C_DARK: Color32 = Color32::from_rgb(0x11, 0x2D, 0x4E); // 112D4E
+
+/// Build egui visuals from the OpenDownloader palette.
+pub fn theme() -> egui::Visuals {
+    let mut v = egui::Visuals::light();
+    v.panel_fill = C_BG;
+    v.window_fill = C_BG;
+    v.faint_bg_color = C_LIGHT;
+    v.extreme_bg_color = C_LIGHT;
+    v.window_stroke = egui::Stroke::new(1.0_f32, C_LIGHT);
+    v.override_text_color = Some(C_DARK);
+    v.hyperlink_color = C_PRIMARY;
+    v.selection.bg_fill = C_PRIMARY;
+    v.selection.stroke = egui::Stroke::new(1.0_f32, C_DARK);
+
+    // noninteractive (labels, separators)
+    v.widgets.noninteractive.bg_fill = C_BG;
+    v.widgets.noninteractive.weak_bg_fill = C_BG;
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, C_LIGHT);
+    v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, C_DARK);
+
+    // inactive controls
+    v.widgets.inactive.bg_fill = C_LIGHT;
+    v.widgets.inactive.weak_bg_fill = C_LIGHT;
+    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, C_LIGHT);
+    v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, C_DARK);
+
+    // hovered
+    v.widgets.hovered.bg_fill = C_LIGHT;
+    v.widgets.hovered.weak_bg_fill = C_LIGHT;
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, C_PRIMARY);
+    v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, C_DARK);
+
+    // active / pressed
+    v.widgets.active.bg_fill = C_PRIMARY;
+    v.widgets.active.weak_bg_fill = C_PRIMARY;
+    v.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, C_PRIMARY);
+    v.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, Color32::WHITE);
+
+    // open menus
+    v.widgets.open.bg_fill = C_LIGHT;
+    v.widgets.open.weak_bg_fill = C_LIGHT;
+    v.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, C_PRIMARY);
+    v.widgets.open.fg_stroke = egui::Stroke::new(1.0_f32, C_DARK);
+
+    v
+}
+
+#[derive(Clone)]
+struct AddPopup {
+    url: String,
+    filename: String,
+    dest_dir: String,
+    connections: usize,
+    sha256: String,
+    referrer: Option<String>,
+    cookies: Option<String>,
+    headers: Vec<(String, String)>,
+    source: &'static str,
+}
 
 pub struct App {
     engine: Engine,
     new_url: String,
-    forced_name: String,
     extra_connections: usize,
     download_dir_edit: String,
     connections: usize,
@@ -14,19 +80,21 @@ pub struct App {
     retry_max_attempts: u32,
     retry_base_ms: u64,
     retry_max_ms: u64,
-    /// last (time, downloaded) sample per id for speed estimation
     samples: HashMap<u64, (Instant, u64)>,
     speeds: HashMap<u64, f64>,
     show_settings: bool,
+    // popup
+    add_popup: Option<AddPopup>,
+    pending: Vec<AddOptions>,
 }
 
 impl App {
-    pub fn new(engine: Engine) -> App {
+    pub fn new(cc: &eframe::CreationContext<'_>, engine: Engine) -> App {
+        cc.egui_ctx.set_visuals(theme());
         let s = engine.settings();
         App {
             engine,
             new_url: String::new(),
-            forced_name: String::new(),
             extra_connections: s.connections,
             download_dir_edit: s.download_dir.to_string_lossy().to_string(),
             connections: s.connections,
@@ -37,23 +105,124 @@ impl App {
             samples: HashMap::new(),
             speeds: HashMap::new(),
             show_settings: false,
+            add_popup: None,
+            pending: Vec::new(),
         }
     }
 
-    fn add_download(&mut self) {
-        let url = self.new_url.trim().to_string();
+    fn default_dest(&self) -> String {
+        self.engine.settings().download_dir.to_string_lossy().to_string()
+    }
+
+    fn open_popup(&mut self, url: String, source: &'static str) {
+        self.open_popup_opts(AddOptions { url, ..Default::default() }, source);
+    }
+
+    fn open_popup_opts(&mut self, o: AddOptions, source: &'static str) {
+        let connections = o.connections.unwrap_or(self.extra_connections);
+        let dest_dir = o.dest_dir.map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| self.default_dest());
+        self.add_popup = Some(AddPopup {
+            url: o.url,
+            filename: o.filename.unwrap_or_default(),
+            dest_dir,
+            connections,
+            sha256: o.sha256.unwrap_or_default(),
+            referrer: o.referrer,
+            cookies: o.cookies,
+            headers: o.headers,
+            source,
+        });
+    }
+
+    fn start_popup_download(&self, p: &AddPopup) {
+        let url = p.url.trim().to_string();
         if url.is_empty() {
             return;
         }
-        let forced = self.forced_name.trim();
-        self.engine.add(crate::engine::AddOptions {
+        let forced = p.filename.trim();
+        self.engine.add(AddOptions {
             url,
             filename: if forced.is_empty() { None } else { Some(forced.to_string()) },
-            connections: Some(self.extra_connections),
-            ..Default::default()
+            dest_dir: Some(PathBuf::from(p.dest_dir.trim())),
+            connections: Some(p.connections),
+            referrer: p.referrer.clone(),
+            cookies: p.cookies.clone(),
+            headers: p.headers.clone(),
+            sha256: { let s = p.sha256.trim(); if s.is_empty() { None } else { Some(s.to_string()) } },
         });
-        self.new_url.clear();
-        self.forced_name.clear();
+    }
+
+    fn render_popup(&mut self, ctx: &egui::Context) {
+        if self.add_popup.is_none() {
+            return;
+        }
+        let mut pop = self.add_popup.take().unwrap();
+        let mut start = false;
+        let mut close = false;
+
+        egui::Window::new("Add download")
+            .collapsible(false)
+            .resizable(true)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(560.0)
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new(format!("source: {}", pop.source)).weak());
+                ui.separator();
+
+                ui.label("Download link:");
+                ui.add(egui::TextEdit::singleline(&mut pop.url).desired_width(f32::INFINITY).hint_text("https://…"));
+
+                ui.label("Output filename (optional):");
+                ui.add(egui::TextEdit::singleline(&mut pop.filename).desired_width(f32::INFINITY).hint_text("leave empty to use server name"));
+
+                ui.separator();
+                ui.label("Save to folder:");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut pop.dest_dir).desired_width(f32::INFINITY));
+                    if ui.button("Browse…").clicked() {
+                        let start_dir = if pop.dest_dir.trim().is_empty() {
+                            self.default_dest()
+                        } else {
+                            pop.dest_dir.clone()
+                        };
+                        let mut dlg = rfd::FileDialog::new().set_title("Choose download folder");
+                        if !start_dir.is_empty() {
+                            dlg = dlg.set_directory(start_dir);
+                        }
+                        if let Some(folder) = dlg.pick_folder() {
+                            pop.dest_dir = folder.to_string_lossy().to_string();
+                        }
+                    }
+                    if ui.button("Use default").clicked() {
+                        pop.dest_dir = self.default_dest();
+                    }
+                });
+
+                ui.horizontal(|ui| {
+                    ui.label("Connections:");
+                    ui.add(egui::DragValue::new(&mut pop.connections).range(1..=64));
+                });
+
+                ui.label("SHA-256 (optional, verify integrity):");
+                ui.add(egui::TextEdit::singleline(&mut pop.sha256).desired_width(f32::INFINITY).hint_text("hex digest"));
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let can_start = !pop.url.trim().is_empty();
+                    if ui.add_enabled(can_start, egui::Button::new("Start download")).clicked() {
+                        start = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            });
+
+        if start {
+            self.start_popup_download(&pop);
+        } else if !close {
+            self.add_popup = Some(pop);
+        }
     }
 
     fn update_speeds(&mut self, list: &[DownloadSnapshot]) {
@@ -78,6 +247,15 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(120));
 
+        // pull any downloads requested from the browser bridge; show popup
+        for opts in self.engine.drain_pending() {
+            self.pending.push(opts);
+        }
+        if self.add_popup.is_none() && !self.pending.is_empty() {
+            let o = self.pending.remove(0);
+            self.open_popup_opts(o, "browser");
+        }
+
         let list = self.engine.list();
         self.update_speeds(&list);
 
@@ -85,7 +263,7 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("OpenDownloader").strong().size(18.0));
+                ui.label(egui::RichText::new("OpenDownloader").strong().size(18.0).color(C_PRIMARY));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button(if self.show_settings { "Hide settings" } else { "Settings" }).clicked() {
                         self.show_settings = !self.show_settings;
@@ -99,18 +277,14 @@ impl eframe::App for App {
                         .hint_text("Paste a download link (http/https)…")
                         .desired_width(f32::INFINITY),
                 );
-                if ui.button("Add").clicked() || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                    self.add_download();
+                let pressed_enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.button("Add…").clicked() || pressed_enter {
+                    let url = self.new_url.trim().to_string();
+                    if !url.is_empty() {
+                        self.open_popup(url, "pasted link");
+                        self.new_url.clear();
+                    }
                 }
-            });
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.forced_name)
-                        .hint_text("optional output filename")
-                        .desired_width(220.0),
-                );
-                ui.label("connections:");
-                ui.add(egui::DragValue::new(&mut self.extra_connections).range(1..=64));
             });
             ui.add_space(4.0);
         });
@@ -123,7 +297,7 @@ impl eframe::App for App {
                     ui.label("Download folder:");
                     ui.add(egui::TextEdit::singleline(&mut self.download_dir_edit).desired_width(f32::INFINITY));
                     if ui.button("Apply").clicked() {
-                        self.engine.set_download_dir(std::path::PathBuf::from(self.download_dir_edit.trim()));
+                        self.engine.set_download_dir(PathBuf::from(self.download_dir_edit.trim()));
                     }
                     if ui.button("Open").clicked() {
                         open_path(&self.download_dir_edit);
@@ -162,7 +336,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ctx, |ui| {
             if list.is_empty() {
                 ui.centered_and_justified(|ui| {
-                    ui.label("No downloads yet. Paste a link above or use the browser extension.");
+                    ui.label("No downloads yet. Paste a link above (Add…) or use the browser extension.");
                 });
                 return;
             }
@@ -188,18 +362,20 @@ impl eframe::App for App {
             });
             ui.add_space(2.0);
         });
+
+        // popup last (on top)
+        self.render_popup(ctx);
     }
 }
 
 fn draw_download(ui: &mut egui::Ui, d: &DownloadSnapshot, speed: f64, engine: &Engine) {
     ui.horizontal(|ui| {
-        // status dot
         let color = match d.status {
-            Status::Completed => egui::Color32::from_rgb(80, 200, 120),
-            Status::Failed => egui::Color32::from_rgb(220, 80, 80),
-            Status::Paused => egui::Color32::from_rgb(220, 180, 60),
-            Status::Canceled => egui::Color32::GRAY,
-            Status::Downloading | Status::Probing | Status::Queued => egui::Color32::from_rgb(90, 160, 240),
+            Status::Completed => Color32::from_rgb(80, 200, 120),
+            Status::Failed => Color32::from_rgb(220, 90, 90),
+            Status::Paused => Color32::from_rgb(230, 180, 70),
+            Status::Canceled => Color32::GRAY,
+            Status::Downloading | Status::Probing | Status::Queued => C_PRIMARY,
         };
         let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
         ui.painter().circle_filled(rect.center(), 5.0, color);
@@ -215,8 +391,7 @@ fn draw_download(ui: &mut egui::Ui, d: &DownloadSnapshot, speed: f64, engine: &E
 
             let total = d.total_size.unwrap_or(0);
             let frac = if total > 0 { (d.downloaded as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
-            let bar = egui::ProgressBar::new(frac).desired_width(ui.available_width().max(120.0));
-            ui.add(bar);
+            ui.add(egui::ProgressBar::new(frac).desired_width(ui.available_width().max(120.0)));
 
             ui.horizontal(|ui| {
                 let size_txt = match d.total_size {
@@ -229,14 +404,13 @@ fn draw_download(ui: &mut egui::Ui, d: &DownloadSnapshot, speed: f64, engine: &E
                 }
                 ui.label(format!("· {} conn", d.connections));
                 if let Some(err) = &d.error {
-                    ui.label(egui::RichText::new(format!("· {err}")).color(egui::Color32::from_rgb(220, 120, 120)));
+                    ui.label(egui::RichText::new(format!("· {err}")).color(Color32::from_rgb(200, 90, 90)));
                 }
                 if !d.dest_path.is_empty() {
                     ui.label(egui::RichText::new(format!("· {}", d.dest_path)).weak());
                 }
             });
 
-            // controls
             ui.horizontal(|ui| {
                 match d.status {
                     Status::Downloading | Status::Probing | Status::Queued => {

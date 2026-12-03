@@ -5,6 +5,14 @@
   <title>OpenDownloader settings</title>
   <style>
     body { font-family: system-ui, sans-serif; max-width: 560px; margin: 24px auto; padding: 0 16px; }
+:root{
+  --c-bg:#F9F7F7; --c-light:#DBE2EF; --c-primary:#3F72AF; --c-dark:#112D4E;
+}
+body{ background:var(--c-bg); color:var(--c-dark); }
+button{ background:var(--c-primary); color:#fff; border:none; border-radius:6px; }
+button:hover{ background:var(--c-dark); }
+input[type=text],input[type=number]{ border:1px solid var(--c-light); border-radius:6px; }
+
     label { display: block; margin: 14px 0 4px; font-weight: 600; }
     input[type=text], input[type=number] { width: 100%; box-sizing: border-box; padding: 7px; }
     .hint { color: #666; font-size: 12px; margin-top: 4px; }

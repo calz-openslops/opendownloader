@@ -29,20 +29,21 @@ fn main() -> anyhow::Result<()> {
     }
 
     // GUI on the main thread; keep `rt` alive for networking
-    let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("OpenDownloader")
-            .with_inner_size([1000.0, 640.0])
-            .with_min_inner_size([520.0, 320.0])
-            .with_app_id("opendownloader"),
-        ..Default::default()
-    };
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("OpenDownloader")
+        .with_inner_size([1000.0, 640.0])
+        .with_min_inner_size([520.0, 320.0])
+        .with_app_id("opendownloader");
+    if let Some(icon) = load_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+    let native_options = eframe::NativeOptions { viewport, ..Default::default() };
 
     let engine_for_app = engine.clone();
     let run_result = eframe::run_native(
         "OpenDownloader",
         native_options,
-        Box::new(move |_cc| Ok(Box::new(app::App::new(engine_for_app)) as Box<dyn eframe::App>)),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, engine_for_app)) as Box<dyn eframe::App>)),
     );
 
     rt.shutdown_timeout(std::time::Duration::from_secs(2));
@@ -50,4 +51,12 @@ fn main() -> anyhow::Result<()> {
         Ok(()) => Ok(()),
         Err(e) => Err(anyhow::anyhow!("GUI error: {e}")),
     }
+}
+
+/// Load the project icon (`icons/download.png`) as egui `IconData`.
+fn load_icon() -> Option<egui::IconData> {
+    let bytes = include_bytes!("../icons/download.png");
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    Some(egui::IconData { rgba: img.into_raw(), width: w, height: h })
 }

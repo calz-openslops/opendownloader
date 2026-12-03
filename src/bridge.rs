@@ -104,9 +104,25 @@ fn handle_request(mut req: Request, engine: &Engine, token: Option<&str>) {
             let mut body = String::new();
             let _ = req.as_reader().read_to_string(&mut body);
             let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-            match add_from_json(engine, &parsed) {
-                Ok(id) => {
+            match parse_add_json(&parsed) {
+                Ok(opts) => {
+                    let id = engine.add(opts);
                     let _ = req.respond(cors(json_response(200, &serde_json::json!({"ok": true, "id": id}))));
+                }
+                Err(msg) => {
+                    let _ = req.respond(cors(json_response(400, &serde_json::json!({"ok": false, "error": msg}))));
+                }
+            }
+        }
+        (Method::Post, "/request") => {
+            // Like /add, but ask the GUI to show a "choose folder" popup instead of auto-starting.
+            let mut body = String::new();
+            let _ = req.as_reader().read_to_string(&mut body);
+            let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            match parse_add_json(&parsed) {
+                Ok(opts) => {
+                    engine.push_pending(opts);
+                    let _ = req.respond(cors(json_response(200, &serde_json::json!({"ok": true}))));
                 }
                 Err(msg) => {
                     let _ = req.respond(cors(json_response(400, &serde_json::json!({"ok": false, "error": msg}))));
@@ -119,7 +135,7 @@ fn handle_request(mut req: Request, engine: &Engine, token: Option<&str>) {
     }
 }
 
-fn add_from_json(engine: &Engine, v: &Value) -> Result<u64, String> {
+fn parse_add_json(v: &Value) -> Result<AddOptions, String> {
     let url = v
         .get("url")
         .and_then(|x| x.as_str())
@@ -155,8 +171,7 @@ fn add_from_json(engine: &Engine, v: &Value) -> Result<u64, String> {
         }
     }
 
-    let id = engine.add(AddOptions { url, filename, dest_dir, connections, referrer, cookies, headers, sha256 });
-    Ok(id)
+    Ok(AddOptions { url, filename, dest_dir, connections, referrer, cookies, headers, sha256 })
 }
 
 fn origin_allowed(origin: &str) -> bool {

@@ -55,7 +55,7 @@ async function sendToApp(url, referrer, filename) {
   const headers = { "Content-Type": "application/json" };
   if (cfg.token) headers["X-OpenDownloader-Token"] = cfg.token;
 
-  const endpoint = `http://127.0.0.1:${cfg.port}/add`;
+  const endpoint = `http://127.0.0.1:${cfg.port}/request`;
   const resp = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify(payload) });
   if (!resp.ok) throw new Error(`app responded ${resp.status}`);
   return resp.json();
@@ -79,7 +79,7 @@ api.contextMenus.onClicked.addListener((info, tab) => {
   const referrer = (tab && tab.url) || info.pageUrl || null;
   if (!url || !/^https?:/i.test(url)) return;
   sendToApp(url, referrer, null)
-    .then(() => notify("OpenDownloader", "Added to downloads."))
+    .then(() => notify("OpenDownloader", "Choose a folder to save to in the app."))
     .catch((e) => notify("OpenDownloader error", `Could not reach the app. Is OpenDownloader running? (${e.message})`));
 });
 

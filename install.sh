@@ -12,7 +12,9 @@ ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/128x128/apps"
 mkdir -p "$BIN_DIR" "$APP_DIR" "$ICON_DIR"
 install -m 0755 target/release/opendownloader "$BIN_DIR/opendownloader"
 install -m 0644 opendownloader.desktop "$APP_DIR/opendownloader.desktop"
-if [ -f browser-extension/icons/icon-128.png ]; then
+if [ -f icons/download.png ]; then
+  install -m 0644 icons/download.png "$ICON_DIR/opendownloader.png"
+elif [ -f browser-extension/icons/icon-128.png ]; then
   install -m 0644 browser-extension/icons/icon-128.png "$ICON_DIR/opendownloader.png"
 fi
 
