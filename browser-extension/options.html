@@ -1,44 +1,101 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8" />
+  <meta name="color-scheme" content="dark" />
   <title>OpenDownloader settings</title>
+  <link rel="stylesheet" href="theme.css" />
   <style>
-    body { font-family: system-ui, sans-serif; max-width: 560px; margin: 24px auto; padding: 0 16px; }
-:root{
-  --c-bg:#071B2B; --c-light:#EFE8DD; --c-primary:#FF5722; --c-dark:#071B2B;
-}
-body{ background:var(--c-bg); color:var(--c-light); }
-button{ background:var(--c-primary); color:#fff; border:none; border-radius:6px; }
-button:hover{ background:var(--c-dark); }
-input[type=text],input[type=number]{ border:1px solid var(--c-light); border-radius:6px; }
-
-    label { display: block; margin: 14px 0 4px; font-weight: 600; }
-    input[type=text], input[type=number] { width: 100%; box-sizing: border-box; padding: 7px; }
-    .hint { color: var(--c-light); font-size: 12px; margin-top: 4px; }
-    button { margin-top: 16px; padding: 8px 14px; cursor: pointer; }
-    #saved { color: #137333; margin-left: 10px; }
+    body.options-page {
+      margin: 0 auto;
+      max-width: 660px;
+      padding: 28px 20px 40px;
+    }
+    .options { display: flex; flex-direction: column; gap: 14px; }
+    .options .brand { margin-bottom: 2px; }
+    .options .lede { margin: 10px 2px 2px; }
+    .options .card { padding: 16px; }
+    .options .section-label { margin-bottom: 2px; }
+    .save-row {
+      align-items: center;
+      display: flex;
+      gap: 12px;
+      margin-top: 2px;
+    }
+    .saved { color: var(--success); font-size: 11.5px; }
+    .saved.bad { color: var(--danger); }
+    .options-foot {
+      color: var(--muted);
+      display: flex;
+      font-size: 10.5px;
+      justify-content: space-between;
+      margin-top: 4px;
+      padding: 0 2px;
+    }
+    @media (max-width: 520px) {
+      body.options-page { padding: 20px 14px 32px; }
+    }
   </style>
 </head>
-<body>
-  <h1>OpenDownloader settings</h1>
+<body class="options-page">
+  <main class="options">
+    <header class="brand">
+      <img class="mark" src="icons/icon-32.png" alt="" width="30" height="30" />
+      <div>
+        <div class="wordmark"><span>Open</span><span class="accent">Downloader</span></div>
+        <div class="tagline">Extension settings</div>
+      </div>
+    </header>
 
-  <label for="port">Bridge port</label>
-  <input type="number" id="port" value="7377" min="1" max="65535" />
-  <div class="hint">The local port OpenDownloader listens on. See
-    <code>~/.config/opendownloader/bridge.json</code> (or <code>OPENDOWNLOADER_PORT</code>).</div>
+    <p class="lede">Choose how your browser hands links to the desktop app.</p>
 
-  <label for="token">Shared token (optional)</label>
-  <input type="text" id="token" placeholder="leave empty unless you set OPENDOWNLOADER_TOKEN" />
-  <div class="hint">Sent as <code>X-OpenDownloader-Token</code>. Only needed if the app requires it.</div>
+    <section class="card">
+      <div class="section-label">Connection</div>
 
-  <label><input type="checkbox" id="autoIntercept" /> Intercept normal browser downloads</label>
-  <div class="hint">Cancel the browser's own download and hand the link to OpenDownloader instead. Off by default.</div>
+      <div class="field">
+        <label class="field-label" for="port">Bridge port</label>
+        <input class="input mono" type="number" id="port" value="7377" min="1" max="65535" />
+        <p class="hint">The local port OpenDownloader listens on. The app advertises the active port in
+          <code>~/.config/opendownloader/bridge.json</code>.</p>
+      </div>
 
-  <label><input type="checkbox" id="forwardCookies" checked /> Forward cookies</label>
-  <div class="hint">Send the site's cookies with the request so logged-in downloads work. They go only to your local app.</div>
+      <div class="field">
+        <label class="field-label" for="token">Shared token (optional)</label>
+        <input class="input mono" type="text" id="token" placeholder="Leave empty unless OPENDOWNLOADER_TOKEN is set" />
+        <p class="hint">Sent as <code>X-OpenDownloader-Token</code>. Only needed when the app requires a token.</p>
+      </div>
+    </section>
 
-  <button id="save">Save</button><span id="saved"></span>
+    <section class="card">
+      <div class="section-label">Behaviour</div>
+
+      <label class="switch-row">
+        <span class="switch-copy">
+          <span class="switch-title">Intercept normal browser downloads</span>
+          <span class="switch-hint">Cancel the browser's own download and hand the link to OpenDownloader instead. Off by default.</span>
+        </span>
+        <input class="switch" type="checkbox" id="autoIntercept" />
+      </label>
+
+      <label class="switch-row">
+        <span class="switch-copy">
+          <span class="switch-title">Forward cookies</span>
+          <span class="switch-hint">Send the site's cookies with the request so logged-in downloads work. They only go to your local app.</span>
+        </span>
+        <input class="switch" type="checkbox" id="forwardCookies" checked />
+      </label>
+    </section>
+
+    <div class="save-row">
+      <button id="save" class="btn btn-primary btn-inline" type="button">Save settings</button>
+      <span id="saved" class="saved" role="status" aria-live="polite"></span>
+    </div>
+
+    <footer class="options-foot">
+      <span>OpenDownloader</span>
+      <span>Extension 0.1.0</span>
+    </footer>
+  </main>
   <script src="options.js"></script>
 </body>
 </html>

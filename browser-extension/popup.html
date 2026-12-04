@@ -1,35 +1,64 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8" />
+  <meta name="color-scheme" content="dark" />
   <title>OpenDownloader</title>
+  <link rel="stylesheet" href="theme.css" />
   <style>
-    body { font-family: system-ui, sans-serif; width: 320px; margin: 0; padding: 12px; }
-:root{
-  --c-bg:#071B2B; --c-light:#EFE8DD; --c-primary:#FF5722; --c-dark:#071B2B;
-}
-body{ background:var(--c-bg); color:var(--c-light); }
-button{ background:var(--c-primary); color:#fff; border:none; border-radius:6px; }
-button:hover{ background:var(--c-dark); }
-input[type=text],input[type=number]{ border:1px solid var(--c-light); border-radius:6px; }
-
-    h1 { font-size: 15px; margin: 0 0 8px; }
-    #status { font-size: 12px; padding: 6px 8px; border-radius: 6px; margin-bottom: 10px; }
-    .ok { background: #e6f4ea; color: #137333; }
-    .bad { background: #fce8e6; color: #c5221f; }
-    button { width: 100%; padding: 8px; margin-top: 6px; cursor: pointer; }
-    .row { font-size: 12px; color: var(--c-light); margin-top: 8px; }
-    input { width: 100%; box-sizing: border-box; padding: 6px; margin-top: 4px; }
+    body.popup-page { width: 360px; }
+    .popup {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 16px;
+    }
+    .popup .brand { margin-bottom: 2px; }
+    .popup .card { padding: 14px; }
+    .page-url {
+      background: var(--inset);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 10.5px;
+      margin: 8px 0 12px;
+      overflow: hidden;
+      padding: 8px 10px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .footnote {
+      color: var(--muted);
+      font-size: 10.5px;
+      line-height: 1.5;
+      margin: 2px 4px 0;
+      text-align: center;
+    }
+    .footnote b { color: var(--text); font-weight: 500; }
   </style>
 </head>
-<body>
-  <h1>OpenDownloader</h1>
-  <div id="status" class="bad">checking…</div>
-  <button id="addTab">Download current page</button>
-  <button id="openOptions">Settings</button>
-  <div class="row">
-    Right-click any link → <b>Download with OpenDownloader</b>, or enable auto-intercept in settings.
-  </div>
+<body class="popup-page">
+  <main class="popup">
+    <header class="brand">
+      <img class="mark" src="icons/icon-32.png" alt="" width="30" height="30" />
+      <div>
+        <div class="wordmark"><span>Open</span><span class="accent">Downloader</span></div>
+        <div class="tagline">Browser → app handoff</div>
+      </div>
+    </header>
+
+    <div id="status" class="status" role="status" aria-live="polite">Checking the desktop app…</div>
+
+    <section class="card">
+      <div class="section-label">Current page</div>
+      <div class="page-url" id="pageUrl" title="Loading…">Loading…</div>
+      <button id="addTab" class="btn btn-primary" type="button">Download this page</button>
+      <button id="openOptions" class="btn btn-secondary" type="button">Settings</button>
+    </section>
+
+    <p class="footnote">Right-click any link → <b>Download with OpenDownloader</b></p>
+  </main>
   <script src="popup.js"></script>
 </body>
 </html>
