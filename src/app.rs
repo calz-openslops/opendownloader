@@ -476,11 +476,22 @@ pub struct App {
     pending: Vec<AddOptions>,
     folder_browser: Option<FolderBrowser>,
     quitting: bool,
+    tray_available: bool,
+    background_notified: bool,
+    /// Hide once the first frame has been presented (autostart `--hidden`).
+    start_hidden: bool,
+    frames: u64,
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, engine: Engine) -> App {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        engine: Engine,
+        tray_available: bool,
+        start_hidden: bool,
+    ) -> App {
         configure_style(&cc.egui_ctx);
+        crate::tray::set_ui_context(cc.egui_ctx.clone());
         let s = engine.settings();
         App {
             engine,
@@ -501,6 +512,10 @@ impl App {
             pending: Vec::new(),
             folder_browser: None,
             quitting: false,
+            tray_available,
+            background_notified: false,
+            start_hidden: start_hidden && tray_available,
+            frames: 0,
         }
     }
 
@@ -1060,18 +1075,26 @@ impl App {
                             self.engine.set_auto_start(self.auto_start);
                         }
                         ui.label(
-                            RichText::new("Launch OpenDownloader when you sign in.")
-                                .size(10.5)
-                                .color(C_MUTED),
+                            RichText::new(if self.tray_available {
+                                "Launch OpenDownloader when you sign in, minimized to the tray."
+                            } else {
+                                "Launch OpenDownloader when you sign in."
+                            })
+                            .size(10.5)
+                            .color(C_MUTED),
                         );
                         ui.add_space(4.0);
                         if toggle_row(ui, &mut self.run_background, "Keep running in background") {
                             self.engine.set_run_background(self.run_background);
                         }
                         ui.label(
-                            RichText::new("Downloads continue when the window is closed.")
-                                .size(10.5)
-                                .color(C_MUTED),
+                            RichText::new(if self.tray_available {
+                                "Closing the window keeps downloads and browser handoff alive in the tray."
+                            } else {
+                                "System tray not detected — closing the window quits the app."
+                            })
+                            .size(10.5)
+                            .color(if self.tray_available { C_MUTED } else { C_WARN }),
                         );
 
                         ui.add_space(14.0);
@@ -1299,16 +1322,42 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(120));
         apply_visuals(ctx);
+        self.frames = self.frames.saturating_add(1);
 
-        // ---- run-in-background: cancel close + hide, keep downloads + bridge alive ----
-        if self.engine.settings().run_background && ctx.input(|i| i.viewport().close_requested()) {
+        // ---- quit request (tray menu / settings button) ----
+        if self.engine.take_quit_request() {
+            self.quitting = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+
+        // ---- run-in-background: cancel close + hide, keep downloads + bridge alive.
+        // Only hide when a tray icon exists; otherwise closing must really exit so
+        // the app can never become invisible and unreachable.
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.quitting
+            && self.run_background
+            && self.tray_available
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            if !self.background_notified {
+                self.background_notified = true;
+                crate::tray::notify_background();
+            }
         }
-        // restore window on request (e.g. `/show` or single-instance relaunch)
+        // restore window on request (e.g. `/show`, tray click, browser handoff)
         if self.engine.take_show_request() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.start_hidden = false;
+        }
+
+        // Autostart `--hidden`: eframe shows the window after the first painted
+        // frame, so hide on the next frame (avoids a permanently visible window).
+        if self.start_hidden && self.frames >= 2 {
+            self.start_hidden = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
 
         // pull downloads requested from the browser bridge; show popup

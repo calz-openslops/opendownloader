@@ -108,7 +108,9 @@ impl Default for Settings {
             retry_base_ms: 500,
             retry_max_ms: 30_000,
             auto_start: false,
-            run_background: false,
+            // Tray apps stay available so browser handoff works without a
+            // visible window. Users can still turn this off in Settings.
+            run_background: true,
         }
     }
 }
@@ -124,6 +126,7 @@ pub(crate) struct Inner {
     pub permits: Arc<Semaphore>,
     pub pending: Mutex<Vec<AddOptions>>,
     pub show_request: AtomicBool,
+    pub quit_request: AtomicBool,
     pub config_dir: PathBuf,
 }
 
@@ -177,6 +180,7 @@ impl Engine {
             permits: Arc::new(Semaphore::new(max_concurrent)),
             pending: Mutex::new(Vec::new()),
             show_request: AtomicBool::new(false),
+            quit_request: AtomicBool::new(false),
             config_dir,
         });
         Engine { inner }
@@ -308,6 +312,15 @@ impl Engine {
         self.inner.show_request.swap(false, Ordering::SeqCst)
     }
 
+    /// Request a full quit (tray menu / settings button), even in background mode.
+    pub fn request_quit(&self) {
+        self.inner.quit_request.store(true, Ordering::SeqCst);
+    }
+
+    pub fn take_quit_request(&self) -> bool {
+        self.inner.quit_request.swap(false, Ordering::SeqCst)
+    }
+
     /// Enable/disable auto-startup at login (writes/removes `~/.config/autostart/opendownloader.desktop`).
     pub fn set_auto_start(&self, enabled: bool) {
         self.inner.settings.lock().unwrap().auto_start = enabled;
@@ -403,11 +416,59 @@ pub fn apply_autostart(enabled: bool) {
         let exe = std::env::current_exe()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|_| "opendownloader".to_string());
+        // `--hidden` starts in the tray instead of popping a window at login.
         let contents = format!(
-            "[Desktop Entry]\nType=Application\nName=OpenDownloader\nExec={exe}\nIcon=opendownloader\nTerminal=false\nCategories=Network;FileTransfer;Utility;\nX-GNOME-Autostart-enabled=true\n"
+            "[Desktop Entry]\nType=Application\nName=OpenDownloader\nExec={} --hidden\nIcon=opendownloader\nTerminal=false\nCategories=Network;FileTransfer;Utility;\nX-GNOME-Autostart-enabled=true\n",
+            desktop_exec_quote(&exe)
         );
         let _ = std::fs::write(&path, contents);
     } else {
         let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// Quote a path for the `Exec=` key of a freedesktop `.desktop` file.
+fn desktop_exec_quote(path: &str) -> String {
+    // `%` introduces field codes in Exec; a literal percent must be doubled.
+    let path = path.replace('%', "%%");
+    const SPECIAL: &str = "\"'\\$`()[]{}<>|&;*?!#~";
+    if !path
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || SPECIAL.contains(c))
+    {
+        return path;
+    }
+    let mut out = String::with_capacity(path.len() + 2);
+    out.push('"');
+    for ch in path.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '`' => out.push_str("\\`"),
+            '$' => out.push_str("\\$"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::desktop_exec_quote;
+
+    #[test]
+    fn quotes_plain_paths_without_changes() {
+        assert_eq!(desktop_exec_quote("/usr/bin/opendownloader"), "/usr/bin/opendownloader");
+    }
+
+    #[test]
+    fn quotes_paths_with_spaces_and_metacharacters() {
+        assert_eq!(
+            desktop_exec_quote("/home/me/My Apps/opendownloader"),
+            "\"/home/me/My Apps/opendownloader\""
+        );
+        assert_eq!(desktop_exec_quote("/tmp/a$b"), "\"/tmp/a\\$b\"");
+        assert_eq!(desktop_exec_quote("/tmp/100%"), "/tmp/100%%");
     }
 }

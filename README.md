@@ -72,6 +72,28 @@ cargo test
   `~/.config/opendownloader/settings.json`.
 - *Open folder* uses `xdg-open`.
 
+## Background mode & tray
+
+OpenDownloader is designed to stay out of the way: close the window and it keeps running in the
+system tray, ready for browser handoffs.
+
+- A **StatusNotifierItem tray icon** appears while the app runs (works with the GNOME/KDE/Xfce
+  panels; no GTK/AppIndicator packages needed). Left-click it, or choose **Show OpenDownloader**, to
+  bring the window back.
+- Closing the window **hides it instead of quitting** while **Keep running in background** is enabled
+  in Settings. The tray menu also has **Quit OpenDownloader**; the Settings panel has the same
+  **Quit OpenDownloader** action and a **Keep running in background** toggle.
+- The first hide shows a one-time desktop notification (skipped when `notify-send` is unavailable).
+- A browser handoff (`POST /request` from the extension) **pops the add-download window** even when
+  the app is hidden.
+- Launching the app while it is already running just shows the existing window (single instance).
+- If no tray is available, closing really quits, so the app can never disappear with no way back.
+
+**Start at login:** enable **Start on login** in Settings. The generated
+`~/.config/autostart/opendownloader.desktop` launches the app with `--hidden`, so login starts it
+straight into the tray without popping a window. `--hidden` is ignored (with a warning) when no tray
+is available.
+
 ## Browser extension
 
 See [`browser-extension/`](browser-extension/). Manifest V3, works in **Chromium-based** and **Firefox**.
@@ -88,7 +110,11 @@ optional shared token `OPENDOWNLOADER_TOKEN` → extension setting `X-OpenDownlo
 ### Bridge API
 
 - `GET  /ping` → `{ "ok": true, "app": "opendownloader", "version": "..." }`
+- `GET|POST /show` → `{ "ok": true }`: bring the window to the front (used by the tray, single-instance
+  launches, and the extension).
 - `GET  /status` → array of download snapshots
+- `POST /request` `{ "url", "referrer"?, ... }` → `{ "ok": true }`: queue a browser download and pop the
+  app's add-download window for confirmation (does not start downloading by itself).
 - `POST /add` `{ "url", "filename"?, "referrer"?, "cookies"?, "headers"?, "connections"?, "sha256"?, "dest_dir"? }`
   → `{ "ok": true, "id": N }`
 - CORS allowed; only `chrome-extension://`, `moz-extension://`, `safari-web-extension://`, and local
@@ -107,9 +133,10 @@ optional shared token `OPENDOWNLOADER_TOKEN` → extension setting `X-OpenDownlo
 
 ```
 src/
-  main.rs        GUI entry + tokio runtime + bridge wiring
+  main.rs        GUI entry + tokio runtime + bridge + `--hidden` startup
   lib.rs         module roots
   app.rs         egui GUI
+  tray.rs        StatusNotifierItem tray: Show / Quit / background notification
   engine.rs      Engine/Inner: queue, snapshots, controls, settings persistence
   download.rs    segmented parallel engine: probe, chunk planning, retry, resume, verify
   http.rs        reqwest client + server probing (size, ranges, ETag, filename, Content-Disposition)

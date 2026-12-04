@@ -126,6 +126,9 @@ fn handle_request(mut req: Request, engine: &Engine, token: Option<&str>) {
             match parse_add_json(&parsed) {
                 Ok(opts) => {
                     engine.push_pending(opts);
+                    // Surface the window even in background mode so the
+                    // "choose folder" popup is visible immediately.
+                    engine.request_show();
                     let _ = req.respond(cors(json_response(200, &serde_json::json!({"ok": true}))));
                 }
                 Err(msg) => {

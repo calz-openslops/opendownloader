@@ -7,3 +7,4 @@ pub mod filename;
 pub mod http;
 pub mod retry;
 pub mod state;
+pub mod tray;

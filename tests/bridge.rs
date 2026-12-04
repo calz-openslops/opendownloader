@@ -110,6 +110,8 @@ async fn request_queues_pending_popup() {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].url, "http://example.com/file.zip");
     assert_eq!(pending[0].connections, Some(6));
+    // /request asks the GUI to surface its window (works while hidden in the tray).
+    assert!(engine.take_show_request());
     // /request does NOT auto-start a download
     assert!(engine.list().is_empty());
     // drained
