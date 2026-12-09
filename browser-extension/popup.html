@@ -1,19 +1,19 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
-  <meta name="color-scheme" content="dark" />
+  <meta name="color-scheme" content="dark light" />
   <title>OpenDownloader</title>
   <link rel="stylesheet" href="theme.css" />
   <style>
-    body.popup-page { width: 360px; }
+    body.popup-page { width: 364px; }
     .popup {
       display: flex;
       flex-direction: column;
       gap: 12px;
       padding: 16px;
     }
-    .popup .brand { margin-bottom: 2px; }
+    .popup .brand-bar { margin-bottom: 2px; }
     .popup .card { padding: 14px; }
     .page-url {
       background: var(--inset);
@@ -40,13 +40,19 @@
 </head>
 <body class="popup-page">
   <main class="popup">
-    <header class="brand">
-      <img class="mark" src="icons/icon-32.png" alt="" width="30" height="30" />
-      <div>
-        <div class="wordmark"><span>Open</span><span class="accent">Downloader</span></div>
-        <div class="tagline">Browser → app handoff</div>
-      </div>
-    </header>
+    <div class="brand-bar">
+      <header class="brand">
+        <img class="mark" src="icons/icon-128.png" alt="" width="34" height="34" />
+        <div>
+          <div class="wordmark gradient-text">OpenDownloader</div>
+          <div class="tagline">Browser → app handoff</div>
+        </div>
+      </header>
+      <button id="themeToggle" class="theme-toggle" type="button" title="Switch light / dark theme">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="themeLabel">Light</span>
+      </button>
+    </div>
 
     <div id="status" class="status" role="status" aria-live="polite">Checking the desktop app…</div>
 

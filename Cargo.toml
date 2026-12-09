@@ -2,7 +2,7 @@
 name = "opendownloader"
 version = "0.1.0"
 edition = "2021"
-description = "Fast, robust, multithreaded downloader for Linux with browser-extension integration"
+description = "Fast, robust, multithreaded downloader for Linux and Windows with browser-extension integration"
 license = "MIT"
 default-run = "opendownloader"
 
@@ -14,7 +14,6 @@ eframe = "0.29"
 egui = "0.29"
 futures = "0.3"
 image = { version = "0.25", default-features = false, features = ["png"] }
-ksni = "0.3.8"
 percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "http2", "charset", "json"] }
 serde = { version = "1", features = ["derive"] }
@@ -25,7 +24,40 @@ tiny_http = "0.12"
 tokio = { version = "1", features = ["full"] }
 url = "2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = "0.3.8"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+tray-icon = "0.19"
+
+[target.'cfg(target_os = "windows")'.build-dependencies]
+winresource = "0.1"
+
 [profile.release]
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+
+[package.metadata.deb]
+maintainer = "OpenDownloader Contributors"
+section = "net"
+priority = "optional"
+depends = "$auto"
+extended-description = """\
+OpenDownloader is a fast, robust, multithreaded download manager with parallel \
+byte-range segmentation, automatic retry/resume, system tray background mode, \
+and a Manifest V3 browser extension."""
+assets = [
+    ["target/release/opendownloader", "usr/bin/opendownloader", "755"],
+    ["opendownloader.desktop", "usr/share/applications/opendownloader.desktop", "644"],
+    ["icons/download.png", "usr/share/icons/hicolor/128x128/apps/opendownloader.png", "644"],
+    ["README.md", "usr/share/doc/opendownloader/README.md", "644"],
+]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/opendownloader", dest = "/usr/bin/opendownloader", mode = "755" },
+    { source = "opendownloader.desktop", dest = "/usr/share/applications/opendownloader.desktop", mode = "644" },
+    { source = "icons/download.png", dest = "/usr/share/icons/hicolor/128x128/apps/opendownloader.png", mode = "644" },
+    { source = "README.md", dest = "/usr/share/doc/opendownloader/README.md", mode = "644", doc = true },
+]

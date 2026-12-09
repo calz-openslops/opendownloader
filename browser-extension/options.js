@@ -1,18 +1,38 @@
 "use strict";
 const api = globalThis.browser || globalThis.chrome;
 
-const DEFAULTS = { port: 7377, token: "", autoIntercept: false, forwardCookies: true };
+const DEFAULTS = { port: 7377, token: "", autoIntercept: false, forwardCookies: true, theme: "dark" };
+
+function applyTheme(mode) {
+  const theme = mode === "light" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", theme);
+  const lbl = document.getElementById("themeLabel");
+  if (lbl) lbl.textContent = theme === "dark" ? "Light" : "Night";
+}
 
 async function load() {
   try {
     const s = { ...DEFAULTS, ...(await api.storage.local.get(DEFAULTS)) };
+    applyTheme(s.theme);
     document.getElementById("port").value = s.port;
     document.getElementById("token").value = s.token;
     document.getElementById("autoIntercept").checked = !!s.autoIntercept;
     document.getElementById("forwardCookies").checked = !!s.forwardCookies;
   } catch (_e) {
-    /* storage unavailable — leave the defaults in place */
+    applyTheme("dark");
   }
+}
+
+const themeToggle = document.getElementById("themeToggle");
+if (themeToggle) {
+  themeToggle.addEventListener("click", async () => {
+    const cur = document.documentElement.getAttribute("data-theme");
+    const next = cur === "light" ? "dark" : "light";
+    applyTheme(next);
+    try {
+      await api.storage.local.set({ theme: next });
+    } catch (_e) {}
+  });
 }
 
 document.getElementById("save").addEventListener("click", async () => {

@@ -1,0 +1,201 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version string for artifact names (e.g. 0.2.0)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  meta:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        shell: bash
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            V="${{ github.event.inputs.version }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            V="${GITHUB_REF#refs/tags/v}"
+          else
+            V="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          fi
+          echo "version=${V}" >> "$GITHUB_OUTPUT"
+
+  linux:
+    name: Package Linux (deb, rpm, AppImage, tar.gz)
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build & packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libxkbcommon-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libgl1-mesa-dev \
+            rpm \
+            libfuse2
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-deb and cargo-generate-rpm
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb,cargo-generate-rpm
+
+      - name: Run tests & build release
+        run: |
+          cargo test --locked
+          cargo build --release --locked
+          strip target/release/opendownloader
+
+      - name: Build .deb and .rpm packages
+        run: |
+          mkdir -p dist
+          cargo deb --no-build --no-strip -o dist/
+          cargo generate-rpm -o dist/
+
+      - name: Build AppImage
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/128x128/apps
+          install -m 0755 target/release/opendownloader AppDir/usr/bin/opendownloader
+          install -m 0644 opendownloader.desktop AppDir/opendownloader.desktop
+          install -m 0644 opendownloader.desktop AppDir/usr/share/applications/opendownloader.desktop
+          install -m 0644 icons/download.png AppDir/opendownloader.png
+          install -m 0644 icons/download.png AppDir/usr/share/icons/hicolor/128x128/apps/opendownloader.png
+          cat > AppDir/AppRun <<'EOF'
+          #!/usr/bin/env bash
+          HERE="$(dirname "$(readlink -f "${0}")")"
+          exec "${HERE}/usr/bin/opendownloader" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+
+          curl -fsSL -o appimagetool \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir "dist/OpenDownloader-${VERSION}-x86_64.AppImage"
+
+      - name: Build portable tar.gz
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          STAGE="opendownloader-${VERSION}-linux-x86_64"
+          mkdir -p "${STAGE}/icons"
+          install -m 0755 target/release/opendownloader "${STAGE}/opendownloader"
+          install -m 0644 opendownloader.desktop "${STAGE}/opendownloader.desktop"
+          install -m 0644 icons/download.png "${STAGE}/icons/download.png"
+          install -m 0644 README.md "${STAGE}/README.md"
+          tar -czf "dist/${STAGE}.tar.gz" "${STAGE}"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: dist/*
+
+  windows:
+    name: Package Windows (NSIS installer & portable zip)
+    needs: meta
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run tests & build release
+        run: |
+          cargo test --locked
+          cargo build --release --locked
+
+      - name: Build NSIS installer & portable zip
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          makensis "/DVERSION=$env:VERSION" packaging/windows/installer.nsi
+
+          $stage = "opendownloader-$env:VERSION-windows-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/release/opendownloader.exe" "$stage/"
+          Copy-Item "README.md" "$stage/"
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/$stage-portable.zip" -Force
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-packages
+          path: dist/*
+
+  extension:
+    name: Package Browser Extension
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Zip browser extension
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          mkdir -p dist
+          (cd browser-extension && zip -r "../dist/opendownloader-extension-${VERSION}.zip" .)
+
+      - name: Upload extension artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-extension
+          path: dist/*
+
+  publish:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [meta, linux, windows, extension]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: release-files
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-files/*

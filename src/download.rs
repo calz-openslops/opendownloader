@@ -581,12 +581,29 @@ fn persist(ctx: &Ctx, mode: &str, chunks: &[Chunk], retries_total: u64, single_d
     let _ = state::save(&st);
 }
 
+#[cfg(unix)]
 fn write_all_at(f: &std::fs::File, buf: &[u8], offset: u64) -> Result<(), DownloadError> {
     use std::os::unix::fs::FileExt;
     let mut buf = buf;
     let mut offset = offset;
     while !buf.is_empty() {
         let n = f.write_at(buf, offset).map_err(|e| DownloadError::Io(e.to_string()))?;
+        if n == 0 {
+            return Err(DownloadError::Io("write returned 0".into()));
+        }
+        buf = &buf[n..];
+        offset += n as u64;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn write_all_at(f: &std::fs::File, buf: &[u8], offset: u64) -> Result<(), DownloadError> {
+    use std::os::windows::fs::FileExt;
+    let mut buf = buf;
+    let mut offset = offset;
+    while !buf.is_empty() {
+        let n = f.seek_write(buf, offset).map_err(|e| DownloadError::Io(e.to_string()))?;
         if n == 0 {
             return Err(DownloadError::Io("write returned 0".into()));
         }

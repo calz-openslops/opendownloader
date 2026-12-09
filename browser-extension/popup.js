@@ -2,11 +2,34 @@
 const api = globalThis.browser || globalThis.chrome || {};
 
 async function getCfg() {
-  const d = { port: 7377, token: "" };
+  const d = { port: 7377, token: "", theme: "dark" };
   try {
     return { ...d, ...(await api.storage.local.get(d)) };
   } catch (_e) {
     return d;
+  }
+}
+
+function applyTheme(mode) {
+  const theme = mode === "light" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", theme);
+  const lbl = document.getElementById("themeLabel");
+  if (lbl) lbl.textContent = theme === "dark" ? "Light" : "Night";
+}
+
+async function initTheme() {
+  const cfg = await getCfg();
+  applyTheme(cfg.theme);
+  const btn = document.getElementById("themeToggle");
+  if (btn) {
+    btn.addEventListener("click", async () => {
+      const cur = document.documentElement.getAttribute("data-theme");
+      const next = cur === "light" ? "dark" : "light";
+      applyTheme(next);
+      try {
+        await api.storage.local.set({ theme: next });
+      } catch (_e) {}
+    });
   }
 }
 
@@ -108,5 +131,6 @@ document.getElementById("openOptions").addEventListener("click", () => {
   }
 });
 
+initTheme();
 showPage();
 ping();

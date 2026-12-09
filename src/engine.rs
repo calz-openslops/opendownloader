@@ -77,6 +77,16 @@ pub struct AddOptions {
     pub sha256: Option<String>,
 }
 
+/// UI color theme mode (V2 Neon2 — Night or Light).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    #[serde(alias = "night")]
+    Dark,
+    Light,
+}
+
 /// Persisted application settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
@@ -92,6 +102,9 @@ pub struct Settings {
     /// Keep running in background; closing window hides it, downloads + bridge stay active.
     #[serde(default)]
     pub run_background: bool,
+    /// Preferred UI theme (`dark` or `light`).
+    #[serde(default)]
+    pub theme: ThemeMode,
 }
 
 impl Default for Settings {
@@ -111,6 +124,7 @@ impl Default for Settings {
             // Tray apps stay available so browser handoff works without a
             // visible window. Users can still turn this off in Settings.
             run_background: true,
+            theme: ThemeMode::Dark,
         }
     }
 }
@@ -334,6 +348,12 @@ impl Engine {
         self.inner.save_settings();
     }
 
+    /// Persist the preferred UI color theme.
+    pub fn set_theme(&self, theme: ThemeMode) {
+        self.inner.settings.lock().unwrap().theme = theme;
+        self.inner.save_settings();
+    }
+
     pub fn clear_finished(&self) {
         self.inner.downloads.lock().unwrap().retain(|d| d.status.is_active() || d.status == Status::Paused);
     }
@@ -406,7 +426,8 @@ fn load_settings(config_dir: &std::path::Path) -> Option<Settings> {
     serde_json::from_slice(&data).ok()
 }
 
-/// Write or remove the XDG autostart entry.
+/// Enable or disable launch-at-login (`~/.config/autostart` on Linux, `HKCU\...\Run` on Windows).
+#[cfg(target_os = "linux")]
 pub fn apply_autostart(enabled: bool) {
     let Some(config) = dirs::config_dir() else { return };
     let dir = config.join("autostart");
@@ -427,7 +448,39 @@ pub fn apply_autostart(enabled: bool) {
     }
 }
 
+#[cfg(target_os = "windows")]
+pub fn apply_autostart(enabled: bool) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    const VALUE_NAME: &str = "OpenDownloader";
+
+    if enabled {
+        let exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| "opendownloader.exe".to_string());
+        let value = format!("\"{exe}\" --hidden");
+        let _ = std::process::Command::new("reg")
+            .args(["add", RUN_KEY, "/v", VALUE_NAME, "/t", "REG_SZ", "/d", &value, "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    } else {
+        let _ = std::process::Command::new("reg")
+            .args(["delete", RUN_KEY, "/v", VALUE_NAME, "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub fn apply_autostart(_enabled: bool) {}
+
 /// Quote a path for the `Exec=` key of a freedesktop `.desktop` file.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn desktop_exec_quote(path: &str) -> String {
     // `%` introduces field codes in Exec; a literal percent must be doubled.
     let path = path.replace('%', "%%");

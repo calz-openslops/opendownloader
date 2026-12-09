@@ -1,4 +1,6 @@
-//! OpenDownloader — fast, robust, multithreaded downloader for Linux.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+//! OpenDownloader — fast, robust, multithreaded downloader for Linux and Windows.
 //!
 //! Native egui GUI + multithreaded segmented download engine + localhost bridge
 //! for the browser extension. See `browser-extension/`.
