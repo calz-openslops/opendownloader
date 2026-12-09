@@ -6,7 +6,7 @@
   <title>OpenDownloader</title>
   <link rel="stylesheet" href="theme.css" />
   <style>
-    body.popup-page { width: 364px; }
+    body.popup-page { width: 380px; }
     .popup {
       display: flex;
       flex-direction: column;
@@ -15,6 +15,89 @@
     }
     .popup .brand-bar { margin-bottom: 2px; }
     .popup .card { padding: 14px; }
+    .media-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 8px;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+    .media-item {
+      background: var(--inset);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      padding: 9px 10px;
+    }
+    .media-head {
+      align-items: center;
+      display: flex;
+      gap: 7px;
+      min-width: 0;
+    }
+    .badge {
+      background: rgba(138, 228, 255, 0.16);
+      border: 1px solid rgba(138, 228, 255, 0.45);
+      border-radius: 5px;
+      color: var(--primary-text);
+      flex: 0 0 auto;
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      padding: 1px 6px;
+      text-transform: uppercase;
+    }
+    .badge.hls, .badge.dash {
+      background: rgba(154, 42, 234, 0.2);
+      border-color: rgba(154, 42, 234, 0.55);
+      color: var(--secondary-text);
+    }
+    .badge.audio {
+      background: rgba(0, 224, 187, 0.18);
+      border-color: rgba(0, 224, 187, 0.5);
+      color: var(--accent-text);
+    }
+    .media-name {
+      color: var(--text);
+      font-size: 11.5px;
+      font-weight: 500;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1 1 auto;
+    }
+    .media-size {
+      color: var(--muted);
+      flex: 0 0 auto;
+      font-family: var(--mono);
+      font-size: 10px;
+    }
+    .media-actions {
+      display: flex;
+      gap: 6px;
+    }
+    .mini-btn {
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      background: var(--surface-hi);
+      color: var(--text);
+      flex: 1 1 0;
+      font-size: 11px;
+      font-weight: 600;
+      height: 27px;
+      padding: 0 8px;
+      transition: filter 0.14s ease, border-color 0.14s ease;
+    }
+    .mini-btn:hover { border-color: var(--primary-text); }
+    .mini-btn.primary {
+      background: linear-gradient(90deg, var(--primary) 0%, var(--accent) 100%);
+      border-color: transparent;
+      color: var(--on-cta);
+    }
+    .mini-btn.primary:hover { filter: brightness(1.06); }
     .page-url {
       background: var(--inset);
       border: 1px solid var(--line);
@@ -22,7 +105,7 @@
       color: var(--muted);
       font-family: var(--mono);
       font-size: 10.5px;
-      margin: 8px 0 12px;
+      margin: 8px 0 10px;
       overflow: hidden;
       padding: 8px 10px;
       text-overflow: ellipsis;
@@ -36,6 +119,7 @@
       text-align: center;
     }
     .footnote b { color: var(--text); font-weight: 500; }
+    [hidden] { display: none !important; }
   </style>
 </head>
 <body class="popup-page">
@@ -45,16 +129,21 @@
         <img class="mark" src="icons/icon-128.png" alt="" width="34" height="34" />
         <div>
           <div class="wordmark gradient-text">OpenDownloader</div>
-          <div class="tagline">Browser → app handoff</div>
+          <div class="tagline">Media sniffer &amp; app handoff</div>
         </div>
       </header>
-      <button id="themeToggle" class="theme-toggle" type="button" title="Switch light / dark theme">
+      <button id="themeToggle" class="theme-toggle" type="button" title="Switch light / night theme">
         <span class="dot" aria-hidden="true"></span>
         <span id="themeLabel">Light</span>
       </button>
     </div>
 
     <div id="status" class="status" role="status" aria-live="polite">Checking the desktop app…</div>
+
+    <section id="mediaCard" class="card" hidden>
+      <div class="section-label">Detected media on this page</div>
+      <div id="mediaList" class="media-list"></div>
+    </section>
 
     <section class="card">
       <div class="section-label">Current page</div>
@@ -63,7 +152,7 @@
       <button id="openOptions" class="btn btn-secondary" type="button">Settings</button>
     </section>
 
-    <p class="footnote">Right-click any link → <b>Download with OpenDownloader</b></p>
+    <p class="footnote">Right-click any link → <b>Download with OpenDownloader</b><br /><a href="https://openslops.com" target="_blank" rel="noopener" style="color:var(--muted);text-decoration:none;font-size:9.5px;opacity:0.85;">a product family of openslops.com</a></p>
   </main>
   <script src="popup.js"></script>
 </body>

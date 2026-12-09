@@ -39,6 +39,80 @@ impl Status {
     }
 }
 
+/// Output format mode for a download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaFormat {
+    /// Standard fast multithreaded HTTP file downloader.
+    #[default]
+    Direct,
+    /// Best available video + audio merged into MP4 (via yt-dlp).
+    VideoBest,
+    /// Up to 1080p MP4 (via yt-dlp).
+    Video1080,
+    /// Up to 720p MP4 (via yt-dlp).
+    Video720,
+    /// Up to 480p MP4 (via yt-dlp).
+    Video480,
+    /// Audio only converted to MP3 (via yt-dlp + ffmpeg).
+    AudioMp3,
+    /// Audio only as M4A (via yt-dlp).
+    AudioM4a,
+}
+
+impl MediaFormat {
+    pub const ALL: [MediaFormat; 7] = [
+        MediaFormat::Direct,
+        MediaFormat::VideoBest,
+        MediaFormat::Video1080,
+        MediaFormat::Video720,
+        MediaFormat::Video480,
+        MediaFormat::AudioMp3,
+        MediaFormat::AudioM4a,
+    ];
+
+    pub fn is_media(self) -> bool {
+        !matches!(self, MediaFormat::Direct)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MediaFormat::Direct => "Direct file",
+            MediaFormat::VideoBest => "Video (Best MP4)",
+            MediaFormat::Video1080 => "Video (1080p MP4)",
+            MediaFormat::Video720 => "Video (720p MP4)",
+            MediaFormat::Video480 => "Video (480p MP4)",
+            MediaFormat::AudioMp3 => "Audio (MP3)",
+            MediaFormat::AudioM4a => "Audio (M4A)",
+        }
+    }
+
+    pub fn short_tag(self) -> Option<&'static str> {
+        match self {
+            MediaFormat::Direct => None,
+            MediaFormat::VideoBest => Some("MP4"),
+            MediaFormat::Video1080 => Some("1080P"),
+            MediaFormat::Video720 => Some("720P"),
+            MediaFormat::Video480 => Some("480P"),
+            MediaFormat::AudioMp3 => Some("MP3"),
+            MediaFormat::AudioM4a => Some("M4A"),
+        }
+    }
+
+    pub fn from_str_opt(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "direct" | "file" => Some(Self::Direct),
+            "video_best" | "video" | "mp4" | "best" => Some(Self::VideoBest),
+            "video_1080" | "1080p" | "1080" => Some(Self::Video1080),
+            "video_720" | "720p" | "720" => Some(Self::Video720),
+            "video_480" | "480p" | "480" => Some(Self::Video480),
+            "audio_mp3" | "mp3" => Some(Self::AudioMp3),
+            "audio_m4a" | "m4a" | "audio" => Some(Self::AudioM4a),
+            _ => None,
+        }
+    }
+}
+
 /// User-visible state of one download. Cloned out for UI / API consumers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadSnapshot {
@@ -62,6 +136,8 @@ pub struct DownloadSnapshot {
     pub cookies: Option<String>,
     pub headers: Vec<(String, String)>,
     pub sha256: Option<String>,
+    #[serde(default)]
+    pub format: MediaFormat,
 }
 
 /// Options for adding a download.
@@ -75,6 +151,7 @@ pub struct AddOptions {
     pub cookies: Option<String>,
     pub headers: Vec<(String, String)>,
     pub sha256: Option<String>,
+    pub format: Option<MediaFormat>,
 }
 
 /// UI color theme mode (V2 Neon2 — Night or Light).
@@ -85,6 +162,64 @@ pub enum ThemeMode {
     #[serde(alias = "night")]
     Dark,
     Light,
+}
+
+/// Cookie source for `yt-dlp` media downloads (YouTube, TikTok, Instagram, X, etc.).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CookieSource {
+    #[default]
+    None,
+    /// Saved Netscape `cookies.txt` inside OpenDownloader's config directory.
+    CookiesTxt,
+    Firefox,
+    Chrome,
+    Brave,
+    Edge,
+    Chromium,
+    Vivaldi,
+    Opera,
+}
+
+impl CookieSource {
+    pub const ALL: [CookieSource; 9] = [
+        CookieSource::None,
+        CookieSource::CookiesTxt,
+        CookieSource::Firefox,
+        CookieSource::Chrome,
+        CookieSource::Brave,
+        CookieSource::Edge,
+        CookieSource::Chromium,
+        CookieSource::Vivaldi,
+        CookieSource::Opera,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CookieSource::None => "None (extension header only)",
+            CookieSource::CookiesTxt => "Pasted cookies.txt",
+            CookieSource::Firefox => "Browser: Firefox",
+            CookieSource::Chrome => "Browser: Chrome",
+            CookieSource::Brave => "Browser: Brave",
+            CookieSource::Edge => "Browser: Edge",
+            CookieSource::Chromium => "Browser: Chromium",
+            CookieSource::Vivaldi => "Browser: Vivaldi",
+            CookieSource::Opera => "Browser: Opera",
+        }
+    }
+
+    pub fn browser_arg(self) -> Option<&'static str> {
+        match self {
+            CookieSource::Firefox => Some("firefox"),
+            CookieSource::Chrome => Some("chrome"),
+            CookieSource::Brave => Some("brave"),
+            CookieSource::Edge => Some("edge"),
+            CookieSource::Chromium => Some("chromium"),
+            CookieSource::Vivaldi => Some("vivaldi"),
+            CookieSource::Opera => Some("opera"),
+            CookieSource::None | CookieSource::CookiesTxt => None,
+        }
+    }
 }
 
 /// Persisted application settings.
@@ -105,6 +240,9 @@ pub struct Settings {
     /// Preferred UI theme (`dark` or `light`).
     #[serde(default)]
     pub theme: ThemeMode,
+    /// Cookie source for media downloads (`yt-dlp`).
+    #[serde(default)]
+    pub cookie_source: CookieSource,
 }
 
 impl Default for Settings {
@@ -125,6 +263,7 @@ impl Default for Settings {
             // visible window. Users can still turn this off in Settings.
             run_background: true,
             theme: ThemeMode::Dark,
+            cookie_source: CookieSource::None,
         }
     }
 }
@@ -223,6 +362,7 @@ impl Engine {
         let dest_dir = opts.dest_dir.clone().unwrap_or_else(|| settings.download_dir.clone());
         let connections = opts.connections.unwrap_or(settings.connections).clamp(1, 64);
 
+        let format = opts.format.unwrap_or(MediaFormat::Direct);
         let snap = DownloadSnapshot {
             id,
             url,
@@ -244,6 +384,7 @@ impl Engine {
             cookies: opts.cookies,
             headers: opts.headers,
             sha256: opts.sha256,
+            format,
         };
 
         self.inner.downloads.lock().unwrap().push(snap);
@@ -254,8 +395,64 @@ impl Engine {
 
     fn spawn(&self, id: u64) {
         let inner = self.inner.clone();
-        let task = self.inner.handle.spawn(crate::download::execute(inner, id));
+        let is_media = inner
+            .snapshot(id)
+            .map(|d| d.format.is_media())
+            .unwrap_or(false);
+        let task = if is_media {
+            self.inner.handle.spawn(crate::media::execute(inner, id))
+        } else {
+            self.inner.handle.spawn(crate::download::execute(inner, id))
+        };
         self.inner.tasks.lock().unwrap().insert(id, task);
+    }
+
+    /// Trigger a background install/update of `yt-dlp` into OpenDownloader's managed bin folder.
+    pub fn spawn_install_ytdlp(&self, status: Arc<Mutex<Option<String>>>) {
+        let client = self.inner.client.clone();
+        self.inner.handle.spawn(async move {
+            *status.lock().unwrap() = Some("Downloading yt-dlp…".into());
+            match crate::media::install_or_update_ytdlp(&client).await {
+                Ok(path) => {
+                    *status.lock().unwrap() = Some(format!("yt-dlp ready ({})", path.display()));
+                }
+                Err(e) => {
+                    *status.lock().unwrap() = Some(format!("Failed: {e}"));
+                }
+            }
+        });
+    }
+
+    /// Check GitHub Releases for a newer OpenDownloader version.
+    pub fn spawn_check_update(&self, state: Arc<Mutex<crate::updater::UpdateState>>) {
+        let client = self.inner.client.clone();
+        self.inner.handle.spawn(async move {
+            *state.lock().unwrap() = crate::updater::UpdateState::Checking;
+            let next = match crate::updater::check_for_updates(&client).await {
+                Ok(Some(info)) => crate::updater::UpdateState::Available(info),
+                Ok(None) => crate::updater::UpdateState::UpToDate,
+                Err(e) => crate::updater::UpdateState::Error(e),
+            };
+            *state.lock().unwrap() = next;
+        });
+    }
+
+    /// Download and apply an available OpenDownloader update.
+    pub fn spawn_apply_update(
+        &self,
+        info: crate::updater::UpdateInfo,
+        state: Arc<Mutex<crate::updater::UpdateState>>,
+    ) {
+        let client = self.inner.client.clone();
+        self.inner.handle.spawn(async move {
+            *state.lock().unwrap() =
+                crate::updater::UpdateState::Downloading(info.latest_version.clone());
+            let next = match crate::updater::apply_update(&client, &info).await {
+                Ok(done) => done,
+                Err(e) => crate::updater::UpdateState::Error(e),
+            };
+            *state.lock().unwrap() = next;
+        });
     }
 
     pub fn pause(&self, id: u64) {
@@ -351,6 +548,64 @@ impl Engine {
     /// Persist the preferred UI color theme.
     pub fn set_theme(&self, theme: ThemeMode) {
         self.inner.settings.lock().unwrap().theme = theme;
+        self.inner.save_settings();
+    }
+
+    /// Persist the cookie source used for media (`yt-dlp`) downloads.
+    pub fn set_cookie_source(&self, source: CookieSource) {
+        self.inner.settings.lock().unwrap().cookie_source = source;
+        self.inner.save_settings();
+    }
+
+    /// Path to OpenDownloader's saved Netscape `cookies.txt` file.
+    pub fn cookies_txt_path(&self) -> PathBuf {
+        self.inner.config_dir.join("cookies.txt")
+    }
+
+    /// True if a non-empty `cookies.txt` has been saved.
+    pub fn has_cookies_txt(&self) -> bool {
+        std::fs::metadata(self.cookies_txt_path())
+            .map(|m| m.is_file() && m.len() > 0)
+            .unwrap_or(false)
+    }
+
+    /// Load the saved `cookies.txt` contents (if any) for editing.
+    pub fn load_cookies_txt(&self) -> String {
+        std::fs::read_to_string(self.cookies_txt_path()).unwrap_or_default()
+    }
+
+    /// Validate and save Netscape `cookies.txt` content with owner-only permissions on Unix.
+    /// Returns the number of valid cookie entries saved.
+    pub fn save_cookies_txt(&self, raw: &str) -> Result<usize, String> {
+        let trimmed = raw.trim();
+        let path = self.cookies_txt_path();
+        if trimmed.is_empty() {
+            let _ = std::fs::remove_file(&path);
+            return Ok(0);
+        }
+
+        let (normalized, count) = normalize_netscape_cookies(trimmed)?;
+        crate::state::write_atomic(&path, normalized.as_bytes())
+            .map_err(|e| format!("failed to write cookies.txt: {e}"))?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+
+        self.set_cookie_source(CookieSource::CookiesTxt);
+        Ok(count)
+    }
+
+    /// Delete the saved `cookies.txt` file.
+    pub fn clear_cookies_txt(&self) {
+        let _ = std::fs::remove_file(self.cookies_txt_path());
+        let mut s = self.inner.settings.lock().unwrap();
+        if s.cookie_source == CookieSource::CookiesTxt {
+            s.cookie_source = CookieSource::None;
+        }
+        drop(s);
         self.inner.save_settings();
     }
 
@@ -506,9 +761,73 @@ fn desktop_exec_quote(path: &str) -> String {
     out
 }
 
+/// Validate and normalize pasted Netscape `cookies.txt` text.
+/// Ensures the `# Netscape HTTP Cookie File` header is present and counts valid rows.
+pub fn normalize_netscape_cookies(raw: &str) -> Result<(String, usize), String> {
+    let mut has_header = false;
+    let mut valid_rows = 0usize;
+    let mut lines: Vec<&str> = Vec::new();
+
+    for line in raw.lines() {
+        let l = line.trim_end_matches('\r');
+        let trimmed = l.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("# Netscape HTTP Cookie File")
+            || trimmed.starts_with("# HTTP Cookie File")
+        {
+            has_header = true;
+            lines.push(l);
+            continue;
+        }
+        // `#HttpOnly_...` is a valid Netscape cookie line, not a comment.
+        if trimmed.starts_with('#') && !trimmed.starts_with("#HttpOnly_") {
+            lines.push(l);
+            continue;
+        }
+        let cols: Vec<&str> = l.split('\t').collect();
+        if cols.len() >= 6 {
+            valid_rows += 1;
+            lines.push(l);
+        }
+    }
+
+    if valid_rows == 0 {
+        return Err(
+            "No valid Netscape cookie lines found. Export cookies in Netscape cookies.txt format (tab-separated)."
+                .into(),
+        );
+    }
+
+    let mut out = String::new();
+    if !has_header {
+        out.push_str("# Netscape HTTP Cookie File\n");
+    }
+    for l in lines {
+        out.push_str(l);
+        out.push('\n');
+    }
+    Ok((out, valid_rows))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::desktop_exec_quote;
+    use super::{desktop_exec_quote, normalize_netscape_cookies};
+
+    #[test]
+    fn normalizes_netscape_cookies_and_adds_header() {
+        let raw = ".youtube.com\tTRUE\t/\tTRUE\t1999999999\tSID\tabc123\n#HttpOnly_.tiktok.com\tTRUE\t/\tTRUE\t1999999999\tsessionid\txyz789\n";
+        let (norm, count) = normalize_netscape_cookies(raw).expect("valid netscape cookies");
+        assert_eq!(count, 2);
+        assert!(norm.starts_with("# Netscape HTTP Cookie File\n"));
+        assert!(norm.contains("#HttpOnly_.tiktok.com"));
+    }
+
+    #[test]
+    fn rejects_invalid_cookie_text() {
+        assert!(normalize_netscape_cookies("just some random text").is_err());
+    }
 
     #[test]
     fn quotes_plain_paths_without_changes() {

@@ -79,6 +79,14 @@
 
       <label class="switch-row">
         <span class="switch-copy">
+          <span class="switch-title">Show floating download button on videos</span>
+          <span class="switch-hint">Display a compact IDM-style download bar over playing web videos (including HLS/DASH streams).</span>
+        </span>
+        <input class="switch" type="checkbox" id="floatingButton" checked />
+      </label>
+
+      <label class="switch-row">
+        <span class="switch-copy">
           <span class="switch-title">Intercept normal browser downloads</span>
           <span class="switch-hint">Cancel the browser's own download and hand the link to OpenDownloader instead. Off by default.</span>
         </span>
@@ -101,7 +109,8 @@
 
     <footer class="options-foot">
       <span class="gradient-text">OpenDownloader</span>
-      <span>Extension 0.1.0</span>
+      <a href="https://openslops.com" target="_blank" rel="noopener" style="color:var(--muted);text-decoration:none;">a product family of openslops.com</a>
+      <span>Extension 1.0.0</span>
     </footer>
   </main>
   <script src="options.js"></script>

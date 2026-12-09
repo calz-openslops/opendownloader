@@ -5,6 +5,8 @@ pub mod engine;
 pub mod error;
 pub mod filename;
 pub mod http;
+pub mod media;
 pub mod retry;
 pub mod state;
 pub mod tray;
+pub mod updater;

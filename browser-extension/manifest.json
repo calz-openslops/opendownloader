@@ -1,22 +1,33 @@
 {
   "manifest_version": 3,
   "name": "OpenDownloader",
-  "version": "0.1.0",
-  "description": "Send download links to OpenDownloader — fast, multithreaded, resumable downloads.",
+  "version": "1.0.0",
+  "description": "Send download links and detected web videos/audio (HLS, DASH, YouTube, MP4, MP3, M4A) to OpenDownloader.",
   "permissions": [
     "contextMenus",
     "storage",
     "notifications",
     "downloads",
-    "cookies"
+    "cookies",
+    "tabs",
+    "webRequest"
   ],
   "host_permissions": [
     "http://127.0.0.1/*",
-    "http://localhost/*"
+    "http://localhost/*",
+    "http://*/*",
+    "https://*/*"
   ],
   "background": {
     "service_worker": "background.js"
   },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
   "options_page": "options.html",
   "icons": {
     "16": "icons/icon-16.png",
@@ -32,7 +43,7 @@
   "browser_specific_settings": {
     "gecko": {
       "id": "opendownloader@example.com",
-      "strict_min_version": "109.0"
+      "strict_min_version": "121.0"
     }
   }
 }

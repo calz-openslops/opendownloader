@@ -167,6 +167,10 @@ fn parse_add_json(v: &Value) -> Result<AddOptions, String> {
     let sha256 = v.get("sha256").and_then(|x| x.as_str()).map(|s| s.to_string()).filter(|s| !s.is_empty());
     let connections = v.get("connections").and_then(|x| x.as_u64()).map(|n| n as usize);
     let dest_dir = v.get("dest_dir").and_then(|x| x.as_str()).map(PathBuf::from).filter(|p| !p.as_os_str().is_empty());
+    let format = v
+        .get("format")
+        .and_then(|x| x.as_str())
+        .and_then(crate::engine::MediaFormat::from_str_opt);
 
     // optional extra headers object
     let mut headers = Vec::new();
@@ -178,7 +182,7 @@ fn parse_add_json(v: &Value) -> Result<AddOptions, String> {
         }
     }
 
-    Ok(AddOptions { url, filename, dest_dir, connections, referrer, cookies, headers, sha256 })
+    Ok(AddOptions { url, filename, dest_dir, connections, referrer, cookies, headers, sha256, format })
 }
 
 fn origin_allowed(origin: &str) -> bool {

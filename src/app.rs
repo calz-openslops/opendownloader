@@ -1,4 +1,4 @@
-use crate::engine::{AddOptions, DownloadSnapshot, Engine, Status, ThemeMode};
+use crate::engine::{AddOptions, CookieSource, DownloadSnapshot, Engine, MediaFormat, Status, ThemeMode};
 use eframe::egui;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
@@ -7,6 +7,7 @@ use eframe::egui::{
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 // ---------------------------------------------------------------------------
@@ -821,6 +822,7 @@ struct AddPopup {
     referrer: Option<String>,
     cookies: Option<String>,
     headers: Vec<(String, String)>,
+    format: MediaFormat,
     source: &'static str,
 }
 
@@ -938,6 +940,12 @@ pub struct App {
     /// Hide once the first frame has been presented (autostart `--hidden`).
     start_hidden: bool,
     frames: u64,
+    media_install_msg: Arc<Mutex<Option<String>>>,
+    cookie_source: CookieSource,
+    show_cookies_modal: bool,
+    cookies_draft: String,
+    cookies_feedback: Option<(bool, String)>,
+    update_state: Arc<Mutex<crate::updater::UpdateState>>,
 }
 
 impl App {
@@ -976,6 +984,12 @@ impl App {
             background_notified: false,
             start_hidden: start_hidden && tray_available,
             frames: 0,
+            media_install_msg: Arc::new(Mutex::new(None)),
+            cookie_source: s.cookie_source,
+            show_cookies_modal: false,
+            cookies_draft: String::new(),
+            cookies_feedback: None,
+            update_state: Arc::new(Mutex::new(crate::updater::UpdateState::Idle)),
         }
     }
 
@@ -1010,6 +1024,13 @@ impl App {
             .dest_dir
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|| self.default_dest());
+        let format = o.format.unwrap_or_else(|| {
+            if crate::media::looks_like_media_url(&o.url) {
+                MediaFormat::VideoBest
+            } else {
+                MediaFormat::Direct
+            }
+        });
         self.add_popup = Some(AddPopup {
             url: o.url,
             filename: o.filename.unwrap_or_default(),
@@ -1019,6 +1040,7 @@ impl App {
             referrer: o.referrer,
             cookies: o.cookies,
             headers: o.headers,
+            format,
             source,
         });
     }
@@ -1049,6 +1071,7 @@ impl App {
                     Some(s.to_string())
                 }
             },
+            format: Some(p.format),
         });
     }
 
@@ -1124,11 +1147,58 @@ impl App {
 
                 field_label(ui, "LINK", p);
                 ui.add_space(2.0);
-                ui.add(
+                let url_resp = ui.add(
                     egui::TextEdit::singleline(&mut pop.url)
                         .desired_width(f32::INFINITY)
                         .margin(Margin::symmetric(10.0, 8.0))
                         .hint_text("https://…"),
+                );
+                if url_resp.changed() && pop.format == MediaFormat::Direct && crate::media::looks_like_media_url(&pop.url) {
+                    pop.format = MediaFormat::VideoBest;
+                }
+                ui.add_space(10.0);
+
+                field_label(ui, "FORMAT", p);
+                ui.add_space(2.0);
+                egui::ComboBox::from_id_salt("od_popup_format")
+                    .width(ui.available_width())
+                    .selected_text(pop.format.label())
+                    .show_ui(ui, |ui| {
+                        for fmt in MediaFormat::ALL {
+                            ui.selectable_value(&mut pop.format, fmt, fmt.label());
+                        }
+                    });
+                if pop.format.is_media() {
+                    let hint = match self.cookie_source {
+                        CookieSource::None => {
+                            "Uses yt-dlp (+ ffmpeg when installed) for video/audio extraction."
+                                .to_string()
+                        }
+                        src => format!("Uses yt-dlp with cookies: {}", src.label()),
+                    };
+                    ui.label(
+                        RichText::new(hint)
+                            .size(10.5)
+                            .color(if self.cookie_source == CookieSource::None {
+                                p.muted
+                            } else {
+                                p.accent_text
+                            }),
+                    );
+                }
+                ui.add_space(10.0);
+
+                field_label(ui, "FILE NAME (OPTIONAL)", p);
+                ui.add_space(2.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut pop.filename)
+                        .desired_width(f32::INFINITY)
+                        .margin(Margin::symmetric(10.0, 8.0))
+                        .hint_text(if pop.format.is_media() {
+                            "Auto (uses video title; extension added automatically)"
+                        } else {
+                            "Auto (uses name from server)"
+                        }),
                 );
                 ui.add_space(10.0);
 
@@ -1158,15 +1228,6 @@ impl App {
                 .default_open(false)
                 .show(ui, |ui| {
                     ui.add_space(4.0);
-                    field_label(ui, "SAVE AS (OPTIONAL)", p);
-                    ui.add_space(2.0);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut pop.filename)
-                            .desired_width(f32::INFINITY)
-                            .margin(Margin::symmetric(10.0, 8.0))
-                            .hint_text("Use the name from the server"),
-                    );
-                    ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Connections").size(12.5).color(p.text));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1403,6 +1464,150 @@ impl App {
     }
 
     // -----------------------------------------------------------------------
+    // Site cookies.txt paste modal
+    // -----------------------------------------------------------------------
+    fn render_cookies_modal(&mut self, ctx: &egui::Context, p: &Palette) {
+        if !self.show_cookies_modal {
+            return;
+        }
+        let mut close = false;
+
+        egui::Window::new("site_cookies")
+            .id(egui::Id::new("od_site_cookies"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .fixed_size([520.0, 0.0])
+            .frame(
+                egui::Frame::none()
+                    .fill(p.surface)
+                    .stroke(Stroke::new(1.0_f32, p.line_hi))
+                    .rounding(Rounding::same(16.0))
+                    .inner_margin(Margin::same(20.0))
+                    .shadow(egui::epaint::Shadow {
+                        offset: egui::vec2(0.0, 14.0),
+                        blur: 40.0,
+                        spread: 0.0,
+                        color: Color32::from_black_alpha(p.shadow_alpha),
+                    }),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(480.0);
+
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        gradient_label(ui, "Site cookies (cookies.txt)", display(18.0), &p.heading_gradient());
+                        ui.label(
+                            RichText::new(
+                                "Paste Netscape cookies.txt (e.g. from \"Get cookies.txt LOCALLY\") for YouTube, TikTok, Instagram, or X.",
+                            )
+                            .size(11.0)
+                            .color(p.muted),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("×").size(20.0).color(p.muted))
+                                    .frame(false)
+                                    .min_size(Vec2::splat(26.0)),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+
+                egui::ScrollArea::vertical()
+                    .max_height(220.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.cookies_draft)
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(10)
+                                .font(TextStyle::Monospace)
+                                .hint_text("# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t..."),
+                        );
+                    });
+
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Stored locally at {} (never uploaded anywhere).",
+                        self.engine.cookies_txt_path().display()
+                    ))
+                    .size(10.5)
+                    .color(p.muted),
+                );
+
+                if let Some((ok, ref msg)) = self.cookies_feedback {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(msg)
+                            .size(11.5)
+                            .color(if ok { p.success } else { p.danger }),
+                    );
+                }
+
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    let save_w = 170.0;
+                    if gradient_button(ui, Vec2::new(save_w, 36.0), "Save cookies", true, p)
+                        .clicked()
+                    {
+                        match self.engine.save_cookies_txt(&self.cookies_draft) {
+                            Ok(0) => {
+                                self.engine.clear_cookies_txt();
+                                self.cookie_source = self.engine.settings().cookie_source;
+                                self.cookies_feedback = Some((true, "Cleared saved cookies.".into()));
+                            }
+                            Ok(n) => {
+                                self.cookie_source = CookieSource::CookiesTxt;
+                                self.cookies_feedback = Some((
+                                    true,
+                                    format!("Saved {n} cookie entries and enabled Pasted cookies.txt."),
+                                ));
+                            }
+                            Err(e) => {
+                                self.cookies_feedback = Some((false, e));
+                            }
+                        }
+                    }
+
+                    if ui
+                        .add_sized([92.0, 36.0], button_ghost("Clear"))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        self.cookies_draft.clear();
+                        self.engine.clear_cookies_txt();
+                        self.cookie_source = self.engine.settings().cookie_source;
+                        self.cookies_feedback = Some((true, "Saved cookies cleared.".into()));
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_sized([86.0, 36.0], button_ghost("Close"))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
+                });
+            });
+
+        if close {
+            self.show_cookies_modal = false;
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // Settings drawer
     // -----------------------------------------------------------------------
     fn render_settings(&mut self, ctx: &egui::Context, p: &Palette) {
@@ -1615,6 +1820,226 @@ impl App {
                         );
 
                         ui.add_space(14.0);
+                        section_label(ui, "MEDIA ENGINE (VIDEO / AUDIO)", p);
+                        ui.add_space(2.0);
+                        let tools = crate::media::tools_status();
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("yt-dlp").size(12.5).color(p.text));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if tools.ytdlp.is_some() {
+                                    pill(ui, "READY", p.success, p.is_dark);
+                                } else {
+                                    pill(ui, "NOT INSTALLED", p.warn, p.is_dark);
+                                }
+                            });
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("ffmpeg").size(12.5).color(p.text));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if tools.ffmpeg.is_some() {
+                                    pill(ui, "READY", p.success, p.is_dark);
+                                } else {
+                                    pill(ui, "OPTIONAL", p.muted, p.is_dark);
+                                }
+                            });
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("JS runtime").size(12.5).color(p.text));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if let Some((kind, _)) = tools.js_runtime {
+                                    pill(ui, kind, p.success, p.is_dark);
+                                } else {
+                                    pill(ui, "NOT FOUND", p.warn, p.is_dark);
+                                }
+                            });
+                        });
+                        if tools.ffmpeg.is_none() {
+                            ui.label(
+                                RichText::new(if cfg!(windows) {
+                                    "Install ffmpeg (winget install Gyan.FFmpeg) for MP3 conversion & 1080p/4K merging."
+                                } else {
+                                    "Install ffmpeg (sudo apt install ffmpeg) for MP3 conversion & 1080p/4K merging."
+                                })
+                                .size(10.5)
+                                .color(p.muted),
+                            );
+                        }
+                        let btn_label = if tools.ytdlp.is_some() {
+                            "Update yt-dlp"
+                        } else {
+                            "Install yt-dlp"
+                        };
+                        if ui
+                            .add_sized([ui.available_width(), 30.0], button_ghost(btn_label))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            self.engine.spawn_install_ytdlp(self.media_install_msg.clone());
+                        }
+                        if let Some(msg) = self.media_install_msg.lock().unwrap().clone() {
+                            ui.label(RichText::new(msg).size(10.5).color(p.accent_text));
+                        }
+
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            field_label(ui, "Site cookies (YouTube / TikTok / X)", p);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if self.cookie_source == CookieSource::CookiesTxt {
+                                    if self.engine.has_cookies_txt() {
+                                        pill(ui, "SAVED", p.success, p.is_dark);
+                                    } else {
+                                        pill(ui, "EMPTY", p.warn, p.is_dark);
+                                    }
+                                }
+                            });
+                        });
+                        let prev_cookie_src = self.cookie_source;
+                        egui::ComboBox::from_id_salt("od_cookie_source")
+                            .width(ui.available_width())
+                            .selected_text(self.cookie_source.label())
+                            .show_ui(ui, |ui| {
+                                for src in CookieSource::ALL {
+                                    ui.selectable_value(&mut self.cookie_source, src, src.label());
+                                }
+                            });
+                        if self.cookie_source != prev_cookie_src {
+                            self.engine.set_cookie_source(self.cookie_source);
+                        }
+                        if ui
+                            .add_sized(
+                                [ui.available_width(), 30.0],
+                                button_ghost(if self.engine.has_cookies_txt() {
+                                    "Edit / Paste cookies.txt"
+                                } else {
+                                    "Paste cookies.txt"
+                                }),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            self.cookies_draft = self.engine.load_cookies_txt();
+                            self.cookies_feedback = None;
+                            self.show_cookies_modal = true;
+                        }
+                        if self.cookie_source.browser_arg().is_some() {
+                            ui.label(
+                                RichText::new(if cfg!(windows) {
+                                    "If Chrome/Edge blocks access while open on Windows, use Pasted cookies.txt instead."
+                                } else {
+                                    "Reads session cookies directly from the selected browser profile."
+                                })
+                                .size(10.5)
+                                .color(p.muted),
+                            );
+                        }
+
+                        ui.add_space(14.0);
+                        section_label(ui, "UPDATES", p);
+                        ui.add_space(2.0);
+                        let upd_snapshot = self.update_state.lock().unwrap().clone();
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("Version v{}", env!("CARGO_PKG_VERSION")))
+                                    .size(12.5)
+                                    .color(p.text),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                match &upd_snapshot {
+                                    crate::updater::UpdateState::Idle => {}
+                                    crate::updater::UpdateState::Checking => {
+                                        pill(ui, "CHECKING", p.primary_text, p.is_dark);
+                                    }
+                                    crate::updater::UpdateState::UpToDate => {
+                                        pill(ui, "UP TO DATE", p.success, p.is_dark);
+                                    }
+                                    crate::updater::UpdateState::Available(info) => {
+                                        pill(
+                                            ui,
+                                            &format!("v{}", info.latest_version),
+                                            p.accent_text,
+                                            p.is_dark,
+                                        );
+                                    }
+                                    crate::updater::UpdateState::Downloading(_) => {
+                                        pill(ui, "UPDATING", p.primary_text, p.is_dark);
+                                    }
+                                    crate::updater::UpdateState::ReadyToRestart(_) => {
+                                        pill(ui, "UPDATED", p.success, p.is_dark);
+                                    }
+                                    crate::updater::UpdateState::OpenedBrowser(_) => {
+                                        pill(ui, "OPENED", p.primary_text, p.is_dark);
+                                    }
+                                    crate::updater::UpdateState::Error(_) => {
+                                        pill(ui, "ERROR", p.danger, p.is_dark);
+                                    }
+                                }
+                            });
+                        });
+
+                        let busy = matches!(
+                            upd_snapshot,
+                            crate::updater::UpdateState::Checking
+                                | crate::updater::UpdateState::Downloading(_)
+                        );
+                        if !busy {
+                            if ui
+                                .add_sized(
+                                    [ui.available_width(), 30.0],
+                                    button_ghost("Check for updates"),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                self.engine.spawn_check_update(self.update_state.clone());
+                            }
+                        }
+
+                        match &upd_snapshot {
+                            crate::updater::UpdateState::Available(info) => {
+                                ui.add_space(4.0);
+                                if gradient_button(
+                                    ui,
+                                    Vec2::new(ui.available_width(), 32.0),
+                                    &format!("Update to v{}", info.latest_version),
+                                    true,
+                                    p,
+                                )
+                                .clicked()
+                                {
+                                    self.engine.spawn_apply_update(
+                                        info.clone(),
+                                        self.update_state.clone(),
+                                    );
+                                }
+                                if ui
+                                    .add_sized(
+                                        [ui.available_width(), 28.0],
+                                        button_ghost("View release notes"),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    open_path(&info.release_url);
+                                }
+                            }
+                            crate::updater::UpdateState::Downloading(ver) => {
+                                ui.label(
+                                    RichText::new(format!("Downloading v{ver}…"))
+                                        .size(10.5)
+                                        .color(p.accent_text),
+                                );
+                            }
+                            crate::updater::UpdateState::ReadyToRestart(msg)
+                            | crate::updater::UpdateState::OpenedBrowser(msg) => {
+                                ui.label(RichText::new(msg).size(10.5).color(p.success));
+                            }
+                            crate::updater::UpdateState::Error(err) => {
+                                ui.label(RichText::new(err).size(10.5).color(p.danger));
+                            }
+                            _ => {}
+                        }
+
+                        ui.add_space(14.0);
                         section_label(ui, "MAINTENANCE", p);
                         ui.add_space(2.0);
                         if ui
@@ -1652,10 +2077,24 @@ impl App {
                         ui.add_space(16.0);
                         gradient_label(
                             ui,
-                            "OpenDownloader 0.1.0",
+                            &format!("OpenDownloader v{}", env!("CARGO_PKG_VERSION")),
                             FontId::proportional(10.5),
                             &p.brand_gradient(),
                         );
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("a product family of openslops.com")
+                                        .size(10.0)
+                                        .color(p.muted),
+                                )
+                                .frame(false),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            open_path("https://openslops.com");
+                        }
                     });
             });
 
@@ -1674,6 +2113,11 @@ impl App {
     fn update_speeds(&mut self, list: &[DownloadSnapshot]) {
         let now = Instant::now();
         for d in list {
+            if d.format.is_media() {
+                let spd = if d.status.is_active() { d.speed_bps } else { 0.0 };
+                self.speeds.insert(d.id, spd);
+                continue;
+            }
             let entry = self.samples.entry(d.id).or_insert((now, d.downloaded));
             let (t0, b0) = *entry;
             let dt = now.duration_since(t0).as_secs_f64();
@@ -1822,6 +2266,9 @@ fn draw_download(ui: &mut Ui, d: &DownloadSnapshot, speed: f64, engine: &Engine,
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         pill(ui, d.status.as_str(), color, p.is_dark);
+                        if let Some(tag) = d.format.short_tag() {
+                            pill(ui, tag, p.secondary_text, p.is_dark);
+                        }
 
                         if d.status.is_active() && speed > 0.0 {
                             gradient_label(
@@ -2124,7 +2571,22 @@ impl eframe::App for App {
                     };
                     ui.label(RichText::new(summary).size(11.0).color(p.muted));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("a product family of openslops.com")
+                                        .size(10.0)
+                                        .color(p.muted),
+                                )
+                                .frame(false),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            open_path("https://openslops.com");
+                        }
                         if active > 0 {
+                            ui.add_space(8.0);
                             gradient_label(
                                 ui,
                                 &fmt_speed(total_speed),
@@ -2140,6 +2602,7 @@ impl eframe::App for App {
         // modals on top
         self.render_popup(ctx, &p);
         self.render_folder_browser(ctx, &p);
+        self.render_cookies_modal(ctx, &p);
     }
 }
 

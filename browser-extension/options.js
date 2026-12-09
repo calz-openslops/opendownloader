@@ -1,7 +1,7 @@
 "use strict";
 const api = globalThis.browser || globalThis.chrome;
 
-const DEFAULTS = { port: 7377, token: "", autoIntercept: false, forwardCookies: true, theme: "dark" };
+const DEFAULTS = { port: 7377, token: "", autoIntercept: false, forwardCookies: true, floatingButton: true, theme: "dark" };
 
 function applyTheme(mode) {
   const theme = mode === "light" ? "light" : "dark";
@@ -18,6 +18,7 @@ async function load() {
     document.getElementById("token").value = s.token;
     document.getElementById("autoIntercept").checked = !!s.autoIntercept;
     document.getElementById("forwardCookies").checked = !!s.forwardCookies;
+    document.getElementById("floatingButton").checked = s.floatingButton !== false;
   } catch (_e) {
     applyTheme("dark");
   }
@@ -42,10 +43,11 @@ document.getElementById("save").addEventListener("click", async () => {
   const token = document.getElementById("token").value.trim();
   const autoIntercept = document.getElementById("autoIntercept").checked;
   const forwardCookies = document.getElementById("forwardCookies").checked;
+  const floatingButton = document.getElementById("floatingButton").checked;
 
   btn.disabled = true;
   try {
-    await api.storage.local.set({ port, token, autoIntercept, forwardCookies });
+    await api.storage.local.set({ port, token, autoIntercept, forwardCookies, floatingButton });
     saved.className = "saved";
     saved.textContent = "Saved";
   } catch (_e) {
