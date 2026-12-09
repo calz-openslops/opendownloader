@@ -138,13 +138,29 @@ jobs:
           cargo test --locked
           cargo build --release --locked
 
+      - name: Install NSIS (if not present)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+          }
+          if (Test-Path "C:\Program Files (x86)\NSIS") {
+            echo "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
       - name: Build NSIS installer & portable zip
         shell: pwsh
         env:
           VERSION: ${{ needs.meta.outputs.version }}
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          makensis "/DVERSION=$env:VERSION" packaging/windows/installer.nsi
+          $makensis = if (Get-Command makensis -ErrorAction SilentlyContinue) {
+            "makensis"
+          } else {
+            "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
+          & $makensis "/DVERSION=$env:VERSION" packaging/windows/installer.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $stage = "opendownloader-$env:VERSION-windows-x64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
