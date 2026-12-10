@@ -175,18 +175,47 @@ jobs:
           path: dist/*
 
   extension:
-    name: Package Browser Extension
+    name: Package Browser Extension (Chrome/Edge & Firefox)
     needs: meta
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Zip browser extension
+      - name: Build store-ready Chrome/Edge and Firefox zips
         env:
           VERSION: ${{ needs.meta.outputs.version }}
         run: |
-          mkdir -p dist
-          (cd browser-extension && zip -r "../dist/opendownloader-extension-${VERSION}.zip" .)
+          mkdir -p dist /tmp/ext-chrome /tmp/ext-firefox
+          cp -r browser-extension/. /tmp/ext-chrome/
+          cp -r browser-extension/. /tmp/ext-firefox/
+
+          python3 - <<'PY'
+          import json
+
+          with open("browser-extension/manifest.json", "r", encoding="utf-8") as f:
+              base = json.load(f)
+
+          # Chrome Web Store / Edge Add-ons: clean service_worker manifest without Gecko keys
+          chrome_m = dict(base)
+          chrome_m.pop("browser_specific_settings", None)
+          with open("/tmp/ext-chrome/manifest.json", "w", encoding="utf-8") as f:
+              json.dump(chrome_m, f, indent=2)
+              f.write("\n")
+
+          # Firefox Add-ons (AMO): MV3 event-page scripts + Gecko ID + data collection metadata
+          ff_m = dict(base)
+          ff_m["background"] = {"scripts": ["background.js"]}
+          gecko = ff_m.setdefault("browser_specific_settings", {}).setdefault("gecko", {})
+          gecko["id"] = "opendownloader@openslops.com"
+          gecko.setdefault("strict_min_version", "121.0")
+          gecko["data_collection_permissions"] = {"required": ["none"]}
+          with open("/tmp/ext-firefox/manifest.json", "w", encoding="utf-8") as f:
+              json.dump(ff_m, f, indent=2)
+              f.write("\n")
+          PY
+
+          (cd /tmp/ext-chrome && zip -r "$GITHUB_WORKSPACE/dist/opendownloader-extension-${VERSION}-chrome.zip" .)
+          (cd /tmp/ext-firefox && zip -r "$GITHUB_WORKSPACE/dist/opendownloader-extension-${VERSION}-firefox.zip" .)
 
       - name: Upload extension artifact
         uses: actions/upload-artifact@v4
