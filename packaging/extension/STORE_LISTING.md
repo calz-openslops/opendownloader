@@ -1,18 +1,18 @@
 # OpenDownloader Browser Extension — Store Submission Guide
 
-Ready-to-use copy and permission explanations for submitting **OpenDownloader** (`browser-extension/`) to:
-- **Chrome Web Store** (`opendownloader-extension-<version>-chrome.zip`)
-- **Microsoft Edge Add-ons** (`opendownloader-extension-<version>-chrome.zip`)
-- **Firefox Add-ons (AMO)** (`opendownloader-extension-<version>-firefox.zip`)
+Ready-to-use walkthrough, copy, and permission justifications for submitting **OpenDownloader** to:
+- **Chrome Web Store** (`opendownloader-extension-1.0.0-chrome.zip`)
+- **Microsoft Edge Add-ons** (`opendownloader-extension-1.0.0-chrome.zip`)
+- **Firefox Add-ons (AMO)** (`opendownloader-extension-1.0.0-firefox.zip`)
 
 ---
 
 ## 1. Store Listing Copy
 
 - **Name:** `OpenDownloader`
-- **Short description (132 chars max):**  
+- **Summary / Short description (132 chars max):**  
   `Send download links and detected web videos/audio (YouTube, HLS, DASH, MP4, MP3, M4A) to the OpenDownloader desktop app.`
-- **Category:** `Productivity` / `Download Management`
+- **Category:** `Productivity` (Chrome/Edge) · `Download Management` (Firefox)
 - **Homepage URL:** `https://github.com/calz-openslops/opendownloader`
 - **Support URL:** `https://github.com/calz-openslops/opendownloader/issues`
 - **Privacy Policy URL:** `https://github.com/calz-openslops/opendownloader/blob/master/PRIVACY.md`
@@ -34,33 +34,65 @@ https://github.com/calz-openslops/opendownloader/releases
 
 ---
 
-## 2. Permission Justifications (for Chrome Web Store & Edge Review)
+## 2. Chrome Web Store Submission Steps (after \$5 fee)
 
-Paste these directly into the store review questionnaire:
+Open **https://chrome.google.com/webstore/devconsole** → **+ New Item**:
 
-- **`Single Purpose`:**  
-  `Hand off download links and detected web media streams from the browser to the user's local OpenDownloader desktop application.`
-- **`cookies`:**  
-  `Optional (user-toggleable). Used only when the user clicks to send a download to OpenDownloader so session cookies for that URL/page can be forwarded to the user's local desktop app (http://127.0.0.1) for authenticated downloads. Cookies are never sent to any remote server.`
-- **`downloads`:**  
-  `Used only when the user enables "Intercept normal browser downloads" in extension options (off by default) to cancel the browser's built-in download and send the URL to the local OpenDownloader desktop app.`
-- **`webRequest` + Host Permissions (`http://*/*`, `https://*/*`):**  
-  `Used passively (read-only, non-blocking) to inspect media response headers (Content-Type / Content-Length for .m3u8, .mpd, video/*, audio/*) per tab so the popup can list downloadable media streams. Also required for http://127.0.0.1/* and http://localhost/* to communicate with the local OpenDownloader desktop bridge.`
-- **`tabs`:**  
-  `Used to read the active tab's URL and title when the user opens the popup or sends the current video page to OpenDownloader, and to maintain per-tab detected stream badges.`
-- **`contextMenus`:**  
-  `Adds "Download with OpenDownloader" and "Download video/audio from this page" items to the browser right-click menu.`
-- **`storage`:**  
-  `Persists local extension preferences (bridge port, optional shared token, theme, cookie forwarding, floating button toggle, auto-intercept toggle).`
-- **`notifications`:**  
-  `Displays brief status feedback if the local OpenDownloader desktop app is unreachable when triggering a context-menu download.`
-- **Remote code:**  
-  `No — the extension loads zero remote scripts or eval code; all JS is bundled in the package.`
+1. **Package tab:** Upload `opendownloader-extension-1.0.0-chrome.zip`.
+2. **Store listing tab:**
+   - **Title & Summary / Description:** Copy from Section 1 above.
+   - **Category:** `Productivity` · **Language:** `English`.
+   - **Store icon (`128×128`):** `browser-extension/icons/icon-128.png`.
+   - **Screenshots (`1280×800`, upload both):**
+     1. `packaging/extension/screenshot-extension-1280x800.png` (Popup Sniffer & Extension Settings)
+     2. `packaging/extension/screenshot-desktop-1280x800.png` (Desktop App & Format Picker)
+   - **Small Promo Tile (`440×280`):** `packaging/extension/promo-440x280.png`.
+   - **Marquee Promo Tile (`1400×560`, optional):** `packaging/extension/marquee-1400x560.png`.
+   - **Official URL / Homepage / Support URL:** `https://github.com/calz-openslops/opendownloader`
+3. **Privacy practices tab:**
+   - **Single purpose:**  
+     `Hand off download links and detected web media streams from the browser to the user's local OpenDownloader desktop application.`
+   - **Permission justifications** *(you will be prompted for every permission below because `webRequest`, `cookies`, `downloads`, and `<all_urls>` trigger manual review)*:
+     - **`cookies`:** `Optional (user-toggleable). Used only when the user initiates a download to read cookies for that URL/page and forward them solely to the user's local OpenDownloader desktop app on http://127.0.0.1 so authenticated downloads succeed. Cookies are never sent to any external server.`
+     - **`downloads`:** `Used only when the user explicitly enables "Intercept normal browser downloads" in extension options (off by default) to cancel the browser's built-in download and send the URL to the local OpenDownloader desktop app.`
+     - **`webRequest`:** `Used passively (read-only, non-blocking) to inspect media response headers (Content-Type and Content-Length for .m3u8, .mpd, video/*, audio/*) per tab so the popup can display downloadable media streams.`
+     - **`tabs`:** `Used to read the active tab's URL and title when the user opens the popup or sends the current video page to OpenDownloader, and to clear/update per-tab detected media badges.`
+     - **`contextMenus`:** `Adds "Download with OpenDownloader" and "Download video/audio from this page" items to the browser right-click menu.`
+     - **`storage`:** `Stores local extension settings (bridge port, optional shared token, Light/Night theme, and user toggles) locally in browser storage.`
+     - **`notifications`:** `Shows brief local status notifications if the desktop app is unreachable when a context-menu download is clicked.`
+     - **`host_permissions` (`http://127.0.0.1/*`, `http://localhost/*`, `http://*/*`, `https://*/*`):** `127.0.0.1/localhost is used to talk to the user's local OpenDownloader desktop bridge. http://*/* and https://*/* are needed solely for the passive webRequest media sniffer and optional floating video overlay on web pages.`
+   - **Remote code:** Select **No, I am not using Remote code**.
+   - **Data usage:** Leave **all** data-collection checkboxes **unchecked** (extension does not collect or transmit any user data to the developer or third parties; all communication is strictly local to `127.0.0.1`). Check the certification boxes.
+   - **Privacy Policy URL:** `https://github.com/calz-openslops/opendownloader/blob/master/PRIVACY.md`
+4. **Distribution tab:** Visibility `Public`, Regions `All regions`.
+5. **Testing instructions for reviewers (optional note at bottom of Privacy/Distribution):**
+   `This extension is a companion to the open-source OpenDownloader desktop app (https://github.com/calz-openslops/opendownloader/releases). Without the desktop app running, the extension popup displays "Not connected. Start OpenDownloader", and the media sniffer/settings pages can still be inspected on any video page.`
+6. Click **Submit for Review** (typically takes 2–5 business days when `webRequest` + `cookies` + `<all_urls>` are requested).
 
 ---
 
-## 3. Included Graphics
+## 3. Firefox Add-ons (AMO) Submission Steps (Free)
 
-- `promo-440x280.png` — Chrome Web Store Small Promo Tile (`440×280`)
-- `marquee-1400x560.png` — Chrome Web Store Marquee Promo Tile (`1400×560`)
-- `screenshot-desktop-1280x800.png` — Store Screenshot (`1280×800`)
+Open **https://addons.mozilla.org/developers/addon/submit/upload-listed**:
+
+1. Choose **On this site** (Listed) and upload `opendownloader-extension-1.0.0-firefox.zip`.
+2. **Source code question:** Select **No** (the extension is plain un-minified JavaScript/HTML/CSS with no bundler or transpiler).
+3. **Listing details:**
+   - **Name / Summary / Description:** Copy from Section 1.
+   - **Categories:** `Download Management` (and `Other`).
+   - **License:** `MIT License`.
+   - **Privacy Policy:** Copy the contents of `PRIVACY.md` (or link `https://github.com/calz-openslops/opendownloader/blob/master/PRIVACY.md`).
+   - **Screenshots:** Upload `screenshot-extension-1280x800.png` and `screenshot-desktop-1280x800.png`.
+4. **Notes for Reviewers:** Same note as Chrome Step 5 above.
+5. Submit for review (usually approved within 1–3 days).
+
+---
+
+## 4. Microsoft Edge Add-ons Submission Steps (Free)
+
+Open **https://partner.microsoft.com/dashboard/microsoftedge/overview** → **Create new extension**:
+
+1. Upload the exact same **`opendownloader-extension-1.0.0-chrome.zip`**.
+2. **Properties:** Category `Productivity`, Website `https://github.com/calz-openslops/opendownloader`, Privacy Policy `https://github.com/calz-openslops/opendownloader/blob/master/PRIVACY.md`.
+3. **Store listings (English):** Copy Title, Short Description, Detailed Description, and upload `icon-128.png` + `screenshot-extension-1280x800.png` + `screenshot-desktop-1280x800.png` + `promo-440x280.png`.
+4. **Notes for certification:** Paste the permission justifications + desktop companion note from Section 2, then **Publish**.
