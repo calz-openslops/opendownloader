@@ -120,6 +120,44 @@ async function loadDetectedMedia() {
   }
   if (!data || !data.ok) return;
 
+  const ignoreBtn = document.getElementById("toggleIgnore");
+  const addTabBtn = document.getElementById("addTab");
+  let host = "";
+  try {
+    if (data.tabUrl && /^https?:/i.test(data.tabUrl)) {
+      host = new URL(data.tabUrl).hostname.replace(/^www\./, "");
+    }
+  } catch (_e) {}
+
+  if (ignoreBtn && host) {
+    ignoreBtn.hidden = false;
+    ignoreBtn.textContent = data.ignored
+      ? `Unignore ${data.ignoredRule || host}`
+      : `Ignore ${host}`;
+    ignoreBtn.onclick = async () => {
+      ignoreBtn.disabled = true;
+      try {
+        await api.runtime.sendMessage({
+          type: "TOGGLE_IGNORE_SITE",
+          site: data.ignoredRule || host,
+          tabId: tab.id,
+        });
+        await loadDetectedMedia();
+      } finally {
+        ignoreBtn.disabled = false;
+      }
+    };
+  }
+  if (addTabBtn) {
+    addTabBtn.disabled = !!data.ignored;
+    addTabBtn.textContent = data.ignored ? "Site is ignored" : "Download this page";
+  }
+
+  if (data.ignored) {
+    card.hidden = true;
+    return;
+  }
+
   const hasPage = !!data.pageMedia;
   const streams = Array.isArray(data.streams) ? data.streams : [];
   if (!hasPage && streams.length === 0) {

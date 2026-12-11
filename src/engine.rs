@@ -243,6 +243,9 @@ pub struct Settings {
     /// Cookie source for media downloads (`yt-dlp`).
     #[serde(default)]
     pub cookie_source: CookieSource,
+    /// Normalized hostnames/domains that OpenDownloader should ignore.
+    #[serde(default)]
+    pub ignored_sites: Vec<String>,
 }
 
 impl Default for Settings {
@@ -264,6 +267,7 @@ impl Default for Settings {
             run_background: true,
             theme: ThemeMode::Dark,
             cookie_source: CookieSource::None,
+            ignored_sites: Vec::new(),
         }
     }
 }
@@ -557,6 +561,43 @@ impl Engine {
         self.inner.save_settings();
     }
 
+    /// Return the configured ignored site domains.
+    pub fn ignored_sites(&self) -> Vec<String> {
+        self.inner.settings.lock().unwrap().ignored_sites.clone()
+    }
+
+    /// Normalize and add a domain/URL to the ignored sites list. Returns the normalized domain if added.
+    pub fn add_ignored_site(&self, raw: &str) -> Option<String> {
+        let domain = normalize_site_rule(raw)?;
+        let mut s = self.inner.settings.lock().unwrap();
+        if !s.ignored_sites.iter().any(|x| x == &domain) {
+            s.ignored_sites.push(domain.clone());
+            s.ignored_sites.sort();
+            drop(s);
+            self.inner.save_settings();
+        }
+        Some(domain)
+    }
+
+    /// Remove a domain from the ignored sites list.
+    pub fn remove_ignored_site(&self, domain: &str) {
+        let target = domain.trim().to_ascii_lowercase();
+        let mut s = self.inner.settings.lock().unwrap();
+        let before = s.ignored_sites.len();
+        s.ignored_sites.retain(|x| x != &target);
+        let changed = s.ignored_sites.len() != before;
+        drop(s);
+        if changed {
+            self.inner.save_settings();
+        }
+    }
+
+    /// Returns the matching ignored rule if `url` belongs to an ignored site.
+    pub fn match_ignored_url(&self, url: &str) -> Option<String> {
+        let sites = self.inner.settings.lock().unwrap().ignored_sites.clone();
+        match_ignored_host(url, &sites)
+    }
+
     /// Path to OpenDownloader's saved Netscape `cookies.txt` file.
     pub fn cookies_txt_path(&self) -> PathBuf {
         self.inner.config_dir.join("cookies.txt")
@@ -761,6 +802,60 @@ fn desktop_exec_quote(path: &str) -> String {
     out
 }
 
+/// Normalize a user-entered domain or URL into a lowercase host rule (e.g. `"netflix.com"`).
+pub fn normalize_site_rule(raw: &str) -> Option<String> {
+    let mut s = raw.trim().to_ascii_lowercase();
+    if s.is_empty() {
+        return None;
+    }
+    if s.contains("://") {
+        if let Ok(u) = reqwest::Url::parse(&s) {
+            s = u.host_str()?.to_ascii_lowercase();
+        }
+    } else {
+        // Strip leading wildcards / path / port
+        s = s.trim_start_matches("*.").trim_start_matches('.').to_string();
+        if let Some((host_port, _)) = s.split_once('/') {
+            s = host_port.to_string();
+        }
+        if let Some((host, _)) = s.split_once(':') {
+            s = host.to_string();
+        }
+    }
+    let s = s
+        .trim()
+        .trim_start_matches("www.")
+        .trim_matches('.')
+        .to_string();
+    if s.is_empty() || s.contains(char::is_whitespace) {
+        return None;
+    }
+    Some(s)
+}
+
+/// Returns the matching rule if `url`'s host equals a rule or is a subdomain of it.
+pub fn match_ignored_host(url: &str, rules: &[String]) -> Option<String> {
+    if rules.is_empty() {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(url.trim()).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let host_no_www = host.strip_prefix("www.").unwrap_or(&host);
+
+    for rule in rules {
+        let Some(r) = normalize_site_rule(rule) else {
+            continue;
+        };
+        if host == r
+            || host_no_www == r
+            || host.ends_with(&format!(".{r}"))
+        {
+            return Some(r);
+        }
+    }
+    None
+}
+
 /// Validate and normalize pasted Netscape `cookies.txt` text.
 /// Ensures the `# Netscape HTTP Cookie File` header is present and counts valid rows.
 pub fn normalize_netscape_cookies(raw: &str) -> Result<(String, usize), String> {
@@ -813,7 +908,27 @@ pub fn normalize_netscape_cookies(raw: &str) -> Result<(String, usize), String> 
 
 #[cfg(test)]
 mod tests {
-    use super::{desktop_exec_quote, normalize_netscape_cookies};
+    use super::{
+        desktop_exec_quote, match_ignored_host, normalize_netscape_cookies, normalize_site_rule,
+    };
+
+    #[test]
+    fn normalizes_and_matches_ignored_sites() {
+        assert_eq!(normalize_site_rule("https://www.Netflix.com/watch/123"), Some("netflix.com".into()));
+        assert_eq!(normalize_site_rule("*.example.org/path"), Some("example.org".into()));
+        assert_eq!(normalize_site_rule("   "), None);
+
+        let rules = vec!["netflix.com".to_string(), "example.org".to_string()];
+        assert_eq!(
+            match_ignored_host("https://www.netflix.com/title/1", &rules),
+            Some("netflix.com".into())
+        );
+        assert_eq!(
+            match_ignored_host("https://cdn.sub.example.org/video.mp4", &rules),
+            Some("example.org".into())
+        );
+        assert_eq!(match_ignored_host("https://notnetflix.com/a", &rules), None);
+    }
 
     #[test]
     fn normalizes_netscape_cookies_and_adds_header() {

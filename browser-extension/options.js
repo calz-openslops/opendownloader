@@ -1,7 +1,7 @@
 "use strict";
 const api = globalThis.browser || globalThis.chrome;
 
-const DEFAULTS = { port: 7377, token: "", autoIntercept: false, forwardCookies: true, floatingButton: true, theme: "dark" };
+const DEFAULTS = { port: 7377, token: "", autoIntercept: false, forwardCookies: true, floatingButton: true, ignoredSites: [], theme: "dark" };
 
 function applyTheme(mode) {
   const theme = mode === "light" ? "light" : "dark";
@@ -19,6 +19,10 @@ async function load() {
     document.getElementById("autoIntercept").checked = !!s.autoIntercept;
     document.getElementById("forwardCookies").checked = !!s.forwardCookies;
     document.getElementById("floatingButton").checked = s.floatingButton !== false;
+    const ignoredEl = document.getElementById("ignoredSites");
+    if (ignoredEl) {
+      ignoredEl.value = Array.isArray(s.ignoredSites) ? s.ignoredSites.join("\n") : "";
+    }
   } catch (_e) {
     applyTheme("dark");
   }
@@ -44,10 +48,26 @@ document.getElementById("save").addEventListener("click", async () => {
   const autoIntercept = document.getElementById("autoIntercept").checked;
   const forwardCookies = document.getElementById("forwardCookies").checked;
   const floatingButton = document.getElementById("floatingButton").checked;
+  const ignoredRaw = (document.getElementById("ignoredSites")?.value || "");
+  const ignoredSites = [...new Set(
+    ignoredRaw
+      .split(/\r?\n/)
+      .map((line) => {
+        let s = line.trim().toLowerCase();
+        if (!s) return "";
+        if (s.includes("://")) {
+          try { s = new URL(s).hostname.toLowerCase(); } catch (_e) { return ""; }
+        } else {
+          s = s.replace(/^\*\./, "").replace(/^\.+/, "").split("/")[0].split(":")[0];
+        }
+        return s.replace(/^www\./, "").replace(/^\.+|\.+$/g, "").trim();
+      })
+      .filter(Boolean)
+  )].sort();
 
   btn.disabled = true;
   try {
-    await api.storage.local.set({ port, token, autoIntercept, forwardCookies, floatingButton });
+    await api.storage.local.set({ port, token, autoIntercept, forwardCookies, floatingButton, ignoredSites });
     saved.className = "saved";
     saved.textContent = "Saved";
   } catch (_e) {

@@ -946,6 +946,7 @@ pub struct App {
     cookies_draft: String,
     cookies_feedback: Option<(bool, String)>,
     update_state: Arc<Mutex<crate::updater::UpdateState>>,
+    ignored_site_input: String,
 }
 
 impl App {
@@ -990,6 +991,7 @@ impl App {
             cookies_draft: String::new(),
             cookies_feedback: None,
             update_state: Arc::new(Mutex::new(crate::updater::UpdateState::Idle)),
+            ignored_site_input: String::new(),
         }
     }
 
@@ -1248,7 +1250,36 @@ impl App {
 
                 ui.add_space(14.0);
                 let width = ui.available_width();
-                let can_start = !pop.url.trim().is_empty();
+                let ignored_rule = self.engine.match_ignored_url(&pop.url);
+                if let Some(ref rule) = ignored_rule {
+                    egui::Frame::none()
+                        .fill(tint(p.warn, if p.is_dark { 28 } else { 22 }))
+                        .stroke(Stroke::new(1.0_f32, tint(p.warn, 120)))
+                        .rounding(Rounding::same(8.0))
+                        .inner_margin(Margin::symmetric(10.0, 8.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!("Ignored site ({rule})"))
+                                        .size(11.5)
+                                        .color(p.warn),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui
+                                        .add_sized([74.0, 24.0], button_ghost("Unignore"))
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        self.engine.remove_ignored_site(rule);
+                                    }
+                                });
+                            });
+                        });
+                    ui.add_space(8.0);
+                }
+
+                let can_start = !pop.url.trim().is_empty() && ignored_rule.is_none();
                 if gradient_button(
                     ui,
                     Vec2::new(width, 38.0),
@@ -1931,6 +1962,93 @@ impl App {
                                 .size(10.5)
                                 .color(p.muted),
                             );
+                        }
+
+                        ui.add_space(14.0);
+                        section_label(ui, "IGNORED SITES", p);
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(
+                                "Skip downloads and browser interception for these domains (synced with the extension).",
+                            )
+                            .size(10.5)
+                            .color(p.muted),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            let add_w = 58.0;
+                            let input_w = (ui.available_width() - add_w - 8.0).max(100.0);
+                            let resp = ui.add_sized(
+                                [input_w, 30.0],
+                                egui::TextEdit::singleline(&mut self.ignored_site_input)
+                                    .margin(Margin::symmetric(8.0, 6.0))
+                                    .hint_text("e.g. netflix.com"),
+                            );
+                            let enter = resp.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if (ui
+                                .add_sized([add_w, 30.0], button_ghost("Add"))
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                                || enter)
+                                && !self.ignored_site_input.trim().is_empty()
+                            {
+                                if self.engine.add_ignored_site(&self.ignored_site_input).is_some() {
+                                    self.ignored_site_input.clear();
+                                }
+                            }
+                        });
+                        let ignored_list = self.engine.ignored_sites();
+                        if ignored_list.is_empty() {
+                            ui.label(
+                                RichText::new("No ignored sites configured.")
+                                    .size(10.5)
+                                    .color(p.muted),
+                            );
+                        } else {
+                            let mut to_remove: Option<String> = None;
+                            for domain in &ignored_list {
+                                egui::Frame::none()
+                                    .fill(p.inset)
+                                    .stroke(Stroke::new(1.0_f32, p.line))
+                                    .rounding(Rounding::same(7.0))
+                                    .inner_margin(Margin::symmetric(9.0, 4.0))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(domain)
+                                                    .font(FontId::monospace(11.5))
+                                                    .color(p.text),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new("×")
+                                                                    .size(15.0)
+                                                                    .color(p.muted),
+                                                            )
+                                                            .frame(false)
+                                                            .min_size(Vec2::splat(20.0)),
+                                                        )
+                                                        .on_hover_cursor(
+                                                            egui::CursorIcon::PointingHand,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        to_remove = Some(domain.clone());
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    });
+                            }
+                            if let Some(d) = to_remove {
+                                self.engine.remove_ignored_site(&d);
+                            }
                         }
 
                         ui.add_space(14.0);

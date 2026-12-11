@@ -12,7 +12,13 @@ const DEFAULTS = {
   autoIntercept: false,    // intercept normal browser downloads
   forwardCookies: true,    // forward cookies for authenticated downloads
   floatingButton: true,    // show IDM-style floating download pill on videos
+  ignoredSites: [],        // domains where extension skips sniffing & intercepting
 };
+
+// Cached ignored sites fetched from the local desktop app (`GET /ignored`)
+let appIgnoredSites = [];
+let localIgnoredSites = [];
+let lastAppSync = 0;
 
 // Per-tab detected network/DOM media streams: Map<tabId, Map<url, MediaItem>>
 const tabMedia = new Map();
@@ -50,11 +56,114 @@ const VIDEO_PAGE_HOSTS = [
 async function getCfg() {
   try {
     const stored = await api.storage.local.get(DEFAULTS);
-    return { ...DEFAULTS, ...stored };
+    const merged = { ...DEFAULTS, ...stored };
+    if (Array.isArray(merged.ignoredSites)) {
+      localIgnoredSites = merged.ignoredSites;
+    }
+    return merged;
   } catch (_e) {
     return { ...DEFAULTS };
   }
 }
+
+function normalizeSiteRule(raw) {
+  if (!raw) return null;
+  let s = String(raw).trim().toLowerCase();
+  if (!s) return null;
+  if (s.includes("://")) {
+    try {
+      s = new URL(s).hostname.toLowerCase();
+    } catch (_e) {
+      return null;
+    }
+  } else {
+    s = s.replace(/^\*\./, "").replace(/^\.+/, "");
+    s = s.split("/")[0].split(":")[0];
+  }
+  s = s.replace(/^www\./, "").replace(/^\.+|\.+$/g, "").trim();
+  if (!s || /\s/.test(s)) return null;
+  return s;
+}
+
+function allIgnoredRules() {
+  const set = new Set();
+  for (const r of localIgnoredSites) {
+    const n = normalizeSiteRule(r);
+    if (n) set.add(n);
+  }
+  for (const r of appIgnoredSites) {
+    const n = normalizeSiteRule(r);
+    if (n) set.add(n);
+  }
+  return [...set].sort();
+}
+
+function matchIgnoredUrl(rawUrl) {
+  if (!rawUrl || !/^https?:/i.test(rawUrl)) return null;
+  const rules = allIgnoredRules();
+  if (rules.length === 0) return null;
+  let host = "";
+  try {
+    host = new URL(rawUrl).hostname.toLowerCase();
+  } catch (_e) {
+    return null;
+  }
+  const hostNoWww = host.replace(/^www\./, "");
+  for (const r of rules) {
+    if (host === r || hostNoWww === r || host.endsWith("." + r)) {
+      return r;
+    }
+  }
+  return null;
+}
+
+async function syncAppIgnoredSites(force) {
+  const now = Date.now();
+  if (!force && now - lastAppSync < 5000) return;
+  lastAppSync = now;
+  const cfg = await getCfg();
+  try {
+    const headers = {};
+    if (cfg.token) headers["X-OpenDownloader-Token"] = cfg.token;
+    const resp = await fetch(`http://127.0.0.1:${cfg.port}/ignored`, { headers });
+    if (!resp.ok) return;
+    const j = await resp.json();
+    if (j && j.ok && Array.isArray(j.ignored_sites)) {
+      appIgnoredSites = j.ignored_sites;
+    }
+  } catch (_e) { /* desktop app offline */ }
+}
+
+async function pushAppIgnoredChange(body) {
+  const cfg = await getCfg();
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (cfg.token) headers["X-OpenDownloader-Token"] = cfg.token;
+    const resp = await fetch(`http://127.0.0.1:${cfg.port}/ignored`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    });
+    if (resp.ok) {
+      const j = await resp.json();
+      if (j && j.ok && Array.isArray(j.ignored_sites)) {
+        appIgnoredSites = j.ignored_sites;
+      }
+    }
+  } catch (_e) { /* desktop app offline */ }
+}
+
+// Keep local ignoredSites cache warm on startup & storage changes
+getCfg().then(() => syncAppIgnoredSites(true)).catch(() => {});
+try {
+  if (api.storage && api.storage.onChanged) {
+    api.storage.onChanged.addListener((changes) => {
+      if (changes.ignoredSites && Array.isArray(changes.ignoredSites.newValue)) {
+        localIgnoredSites = changes.ignoredSites.newValue;
+      }
+    });
+  }
+} catch (_e) {}
 
 function notify(title, message) {
   try {
@@ -199,9 +308,10 @@ async function refreshBadge(tabId, knownTab) {
   if (!tab) {
     try { tab = await api.tabs.get(tabId); } catch (_e) { return; }
   }
-  const streams = tabMedia.get(tabId);
+  const ignored = tab && matchIgnoredUrl(tab.url);
+  const streams = ignored ? null : tabMedia.get(tabId);
   const streamCount = streams ? streams.size : 0;
-  const hasPage = tab && isVideoPageUrl(tab.url) ? 1 : 0;
+  const hasPage = !ignored && tab && isVideoPageUrl(tab.url) ? 1 : 0;
   const total = streamCount + hasPage;
 
   try {
@@ -245,6 +355,7 @@ try {
 
         const ref = reqReferers.get(details.requestId) || details.initiator || details.documentUrl || null;
         reqReferers.delete(details.requestId);
+        if (matchIgnoredUrl(details.url) || (ref && matchIgnoredUrl(ref))) return;
 
         recordMedia(details.tabId, {
           url: details.url,
@@ -316,8 +427,13 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "DOM_MEDIA_FOUND") {
     const tabId = sender && sender.tab ? sender.tab.id : msg.tabId;
     const ref = (sender && sender.tab && sender.tab.url) || msg.referrer || null;
+    if (ref && matchIgnoredUrl(ref)) {
+      sendResponse({ ok: true, ignored: true });
+      return false;
+    }
     if (Array.isArray(msg.items)) {
       for (const raw of msg.items) {
+        if (matchIgnoredUrl(raw.url)) continue;
         const info = classifyStream(raw.url, raw.type || "", 0) ||
           (/^https?:/i.test(raw.url) ? { kind: raw.kind || "VIDEO", format: "direct", size: null, priority: 75 } : null);
         if (info) {
@@ -340,6 +456,8 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === "GET_TAB_MEDIA") {
     (async () => {
+      await getCfg();
+      await syncAppIgnoredSites(false);
       let tab = sender && sender.tab ? sender.tab : null;
       if (!tab && msg.tabId != null) {
         try { tab = await api.tabs.get(msg.tabId); } catch (_e) {}
@@ -353,6 +471,11 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const tabId = tab ? tab.id : -1;
       const tabUrl = tab && tab.url ? tab.url : "";
       const tabTitle = tab && tab.title ? tab.title : "";
+      const ignoredRule = matchIgnoredUrl(tabUrl);
+      if (ignoredRule) {
+        sendResponse({ ok: true, tabUrl, tabTitle, ignored: true, ignoredRule, pageMedia: null, streams: [] });
+        return;
+      }
       const map = tabMedia.get(tabId);
       const streams = map
         ? [...map.values()].sort((a, b) => b.priority - a.priority || (b.size || 0) - (a.size || 0) || b.ts - a.ts)
@@ -360,7 +483,36 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const pageMedia = isVideoPageUrl(tabUrl)
         ? { url: tabUrl, title: tabTitle || tabUrl, kind: "VIDEO" }
         : null;
-      sendResponse({ ok: true, tabUrl, tabTitle, pageMedia, streams });
+      sendResponse({ ok: true, tabUrl, tabTitle, ignored: false, ignoredRule: null, pageMedia, streams });
+    })();
+    return true;
+  }
+
+  if (msg.type === "TOGGLE_IGNORE_SITE") {
+    (async () => {
+      const cfg = await getCfg();
+      const rule = normalizeSiteRule(msg.site || msg.url);
+      if (!rule) {
+        sendResponse({ ok: false, error: "Invalid site" });
+        return;
+      }
+      const currentlyIgnored = !!matchIgnoredUrl(`https://${rule}/`);
+      const nextLocal = new Set((cfg.ignoredSites || []).map(normalizeSiteRule).filter(Boolean));
+      if (currentlyIgnored) {
+        nextLocal.delete(rule);
+        appIgnoredSites = appIgnoredSites.filter((x) => normalizeSiteRule(x) !== rule);
+        await api.storage.local.set({ ignoredSites: [...nextLocal].sort() });
+        localIgnoredSites = [...nextLocal].sort();
+        await pushAppIgnoredChange({ remove: rule });
+      } else {
+        nextLocal.add(rule);
+        await api.storage.local.set({ ignoredSites: [...nextLocal].sort() });
+        localIgnoredSites = [...nextLocal].sort();
+        await pushAppIgnoredChange({ add: rule });
+        if (msg.tabId != null) tabMedia.delete(msg.tabId);
+      }
+      if (msg.tabId != null) refreshBadge(msg.tabId);
+      sendResponse({ ok: true, ignored: !currentlyIgnored, rule });
     })();
     return true;
   }
@@ -418,8 +570,10 @@ try {
   api.downloads.onCreated.addListener(async (item) => {
     const cfg = await getCfg();
     if (!cfg.autoIntercept) return;
+    await syncAppIgnoredSites(false);
     const url = item.finalUrl || item.url;
     if (!url || !/^https?:/i.test(url)) return; // don't hijack blob:/data:/file:
+    if (matchIgnoredUrl(url) || (item.referrer && matchIgnoredUrl(item.referrer))) return;
     try { api.downloads.cancel(item.id); } catch (_e) {}
     try { api.downloads.erase({ id: item.id }); } catch (_e) {}
     sendToApp(url, item.referrer || null, basename(item.filename), "direct").catch(() => {});

@@ -104,12 +104,47 @@ fn handle_request(mut req: Request, engine: &Engine, token: Option<&str>) {
             let list = engine.list();
             let _ = req.respond(cors(json_response(200, &serde_json::to_value(list).unwrap_or(Value::Null))));
         }
+        (Method::Get, "/ignored") => {
+            let body = serde_json::json!({
+                "ok": true,
+                "ignored_sites": engine.ignored_sites(),
+            });
+            let _ = req.respond(cors(json_response(200, &body)));
+        }
+        (Method::Post, "/ignored") => {
+            let mut body = String::new();
+            let _ = req.as_reader().read_to_string(&mut body);
+            let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            if let Some(add) = parsed.get("add").and_then(|x| x.as_str()) {
+                let _ = engine.add_ignored_site(add);
+            }
+            if let Some(rem) = parsed.get("remove").and_then(|x| x.as_str()) {
+                engine.remove_ignored_site(rem);
+            }
+            let resp = serde_json::json!({
+                "ok": true,
+                "ignored_sites": engine.ignored_sites(),
+            });
+            let _ = req.respond(cors(json_response(200, &resp)));
+        }
         (Method::Post, "/add") => {
             let mut body = String::new();
             let _ = req.as_reader().read_to_string(&mut body);
             let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
             match parse_add_json(&parsed) {
                 Ok(opts) => {
+                    if let Some(rule) = check_ignored(engine, &opts) {
+                        let _ = req.respond(cors(json_response(
+                            403,
+                            &serde_json::json!({
+                                "ok": false,
+                                "ignored": true,
+                                "rule": rule,
+                                "error": format!("Site is in ignored list ({rule})"),
+                            }),
+                        )));
+                        return;
+                    }
                     let id = engine.add(opts);
                     let _ = req.respond(cors(json_response(200, &serde_json::json!({"ok": true, "id": id}))));
                 }
@@ -125,6 +160,18 @@ fn handle_request(mut req: Request, engine: &Engine, token: Option<&str>) {
             let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
             match parse_add_json(&parsed) {
                 Ok(opts) => {
+                    if let Some(rule) = check_ignored(engine, &opts) {
+                        let _ = req.respond(cors(json_response(
+                            403,
+                            &serde_json::json!({
+                                "ok": false,
+                                "ignored": true,
+                                "rule": rule,
+                                "error": format!("Site is in ignored list ({rule})"),
+                            }),
+                        )));
+                        return;
+                    }
                     engine.push_pending(opts);
                     // Surface the window even in background mode so the
                     // "choose folder" popup is visible immediately.
@@ -183,6 +230,18 @@ fn parse_add_json(v: &Value) -> Result<AddOptions, String> {
     }
 
     Ok(AddOptions { url, filename, dest_dir, connections, referrer, cookies, headers, sha256, format })
+}
+
+fn check_ignored(engine: &Engine, opts: &AddOptions) -> Option<String> {
+    if let Some(r) = engine.match_ignored_url(&opts.url) {
+        return Some(r);
+    }
+    if let Some(ref referrer) = opts.referrer {
+        if let Some(r) = engine.match_ignored_url(referrer) {
+            return Some(r);
+        }
+    }
+    None
 }
 
 fn origin_allowed(origin: &str) -> bool {

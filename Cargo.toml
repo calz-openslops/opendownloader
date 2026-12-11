@@ -1,6 +1,6 @@
 [package]
 name = "opendownloader"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Fast, robust, multithreaded downloader for Linux and Windows with browser-extension integration"
 license = "MIT"

@@ -11,6 +11,7 @@
   if (!api || !api.runtime) return;
 
   let enabled = true;
+  let siteIgnored = false;
   let dismissed = false;
   let activeVideo = null;
   let hostEl = null;
@@ -18,7 +19,16 @@
   let statusEl = null;
   let reportedUrls = new Set();
 
-  // Load user preference for the floating button.
+  // Load user preference & check if this site is ignored.
+  function refreshIgnoredState() {
+    try {
+      api.runtime.sendMessage({ type: "GET_TAB_MEDIA" }).then((resp) => {
+        siteIgnored = !!(resp && resp.ignored);
+        if (siteIgnored && hostEl) hostEl.style.display = "none";
+      }).catch(() => {});
+    } catch (_e) {}
+  }
+
   try {
     api.storage.local.get({ floatingButton: true }).then((s) => {
       enabled = s.floatingButton !== false;
@@ -30,11 +40,16 @@
           enabled = changes.floatingButton.newValue !== false;
           if (!enabled && hostEl) hostEl.style.display = "none";
         }
+        if (changes.ignoredSites) {
+          refreshIgnoredState();
+        }
       });
     }
   } catch (_e) {}
+  refreshIgnoredState();
 
   function scanDomMedia() {
+    if (siteIgnored) return;
     const found = [];
     const els = document.querySelectorAll("video, audio, source");
     for (const el of els) {
@@ -237,7 +252,7 @@
   }
 
   function updateOverlayPosition() {
-    if (!enabled || dismissed || document.fullscreenElement) {
+    if (!enabled || siteIgnored || dismissed || document.fullscreenElement) {
       if (hostEl) hostEl.style.display = "none";
       return;
     }

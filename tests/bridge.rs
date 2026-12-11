@@ -117,4 +117,21 @@ async fn request_queues_pending_popup() {
     assert!(engine.list().is_empty());
     // drained
     assert!(engine.drain_pending().is_empty());
+
+    // /ignored sync + enforcement
+    let ign: serde_json::Value = client
+        .post(format!("{base}/ignored"))
+        .json(&serde_json::json!({"add": "https://www.example.com/watch"}))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(ign["ok"], true);
+    assert_eq!(ign["ignored_sites"], serde_json::json!(["example.com"]));
+
+    let blocked = client
+        .post(format!("{base}/request"))
+        .json(&serde_json::json!({"url": "https://cdn.example.com/file.zip"}))
+        .send().await.unwrap();
+    assert_eq!(blocked.status(), 403);
+    let blocked_json: serde_json::Value = blocked.json().await.unwrap();
+    assert_eq!(blocked_json["ignored"], true);
+    assert!(engine.drain_pending().is_empty());
 }
