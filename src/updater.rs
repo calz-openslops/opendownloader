@@ -25,8 +25,38 @@ pub enum UpdateState {
     Available(UpdateInfo),
     Downloading(String),
     ReadyToRestart(String),
+    InstallerLaunched(String),
     OpenedBrowser(String),
     Error(String),
+}
+
+/// Spawn a fresh instance of OpenDownloader with `--restarting` so it waits for
+/// this process to release its single-instance bridge port before taking over.
+pub fn spawn_restart_self() -> Result<(), String> {
+    let exe = {
+        #[cfg(not(target_os = "windows"))]
+        {
+            std::env::var_os("APPIMAGE")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| std::env::current_exe().ok())
+                .ok_or_else(|| "Cannot determine executable path to restart".to_string())?
+        }
+        #[cfg(target_os = "windows")]
+        {
+            std::env::current_exe()
+                .map_err(|e| format!("Cannot determine executable path to restart: {e}"))?
+        }
+    };
+
+    std::process::Command::new(&exe)
+        .arg("--restarting")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to restart {}: {e}", exe.display()))?;
+    Ok(())
 }
 
 /// Parse `"v1.2.3"` or `"1.2.3-beta"` into `(1, 2, 3)`.
@@ -159,8 +189,8 @@ pub async fn apply_update(client: &reqwest::Client, info: &UpdateInfo) -> Result
         std::process::Command::new(&dest)
             .spawn()
             .map_err(|e| format!("Failed to launch installer: {e}"))?;
-        return Ok(UpdateState::ReadyToRestart(format!(
-            "Launched v{} installer. Follow the setup wizard to finish updating.",
+        return Ok(UpdateState::InstallerLaunched(format!(
+            "Launched v{} installer. Closing OpenDownloader so setup can update files…",
             info.latest_version
         )));
     }
@@ -174,7 +204,7 @@ pub async fn apply_update(client: &reqwest::Client, info: &UpdateInfo) -> Result
                 let bytes = download_asset(client, asset_url).await?;
                 replace_executable(&target, &bytes)?;
                 return Ok(UpdateState::ReadyToRestart(format!(
-                    "Updated AppImage to v{}. Restart OpenDownloader to apply.",
+                    "Updated AppImage to v{}. Restarting OpenDownloader…",
                     info.latest_version
                 )));
             }
@@ -209,11 +239,33 @@ pub async fn apply_update(client: &reqwest::Client, info: &UpdateInfo) -> Result
                     .ok_or_else(|| "Extracted archive did not contain opendownloader binary".to_string())?;
                 let bin_bytes = std::fs::read(&extracted)
                     .map_err(|e| format!("Failed to read extracted binary: {e}"))?;
+
+                // Also update bundled media tools (`bin/*`) beside the executable if present in the archive.
+                if let (Some(src_root), Some(dst_root)) = (extracted.parent(), exe.parent()) {
+                    let src_bin = src_root.join("bin");
+                    if src_bin.is_dir() {
+                        let dst_bin = dst_root.join("bin");
+                        if std::fs::create_dir_all(&dst_bin).is_ok() {
+                            if let Ok(entries) = std::fs::read_dir(&src_bin) {
+                                for entry in entries.flatten() {
+                                    let p = entry.path();
+                                    if p.is_file() {
+                                        if let (Some(name), Ok(tool_bytes)) =
+                                            (p.file_name(), std::fs::read(&p))
+                                        {
+                                            let _ = replace_executable(&dst_bin.join(name), &tool_bytes);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 let _ = std::fs::remove_dir_all(&tmp_dir);
 
                 replace_executable(&exe, &bin_bytes)?;
                 return Ok(UpdateState::ReadyToRestart(format!(
-                    "Updated to v{}. Restart OpenDownloader to apply.",
+                    "Updated to v{}. Restarting OpenDownloader…",
                     info.latest_version
                 )));
             }

@@ -41,22 +41,65 @@ fn ffmpeg_bin_name() -> &'static str {
     if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" }
 }
 
-/// Locate `yt-dlp` (managed bin dir first, then `PATH`).
-pub fn find_ytdlp() -> Option<PathBuf> {
-    let managed = managed_bin_dir().join(ytdlp_bin_name());
-    if managed.is_file() {
-        return Some(managed);
-    }
-    find_in_path(ytdlp_bin_name())
+/// Candidate directories for baked-in helper binaries shipped alongside the executable.
+///
+/// Covers all packaging layouts:
+/// - `<exe_dir>/bin` (Windows installer, Windows portable zip, Linux portable tar.gz)
+/// - `<exe_dir>/../lib/opendownloader/bin` (Linux `.deb`, `.rpm`, and `.AppImage`)
+/// - `<exe_dir>` (direct sibling fallback)
+pub fn bundled_bin_dirs() -> Vec<PathBuf> {
+    let Ok(exe) = std::env::current_exe() else {
+        return Vec::new();
+    };
+    bundled_bin_dirs_for_exe(&exe)
 }
 
-/// Locate `ffmpeg` (managed bin dir first, then `PATH`).
-pub fn find_ffmpeg() -> Option<PathBuf> {
-    let managed = managed_bin_dir().join(ffmpeg_bin_name());
+fn bundled_bin_dirs_for_exe(exe: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(exe_dir) = exe.parent() {
+        dirs.push(exe_dir.join("bin"));
+        if let Some(prefix) = exe_dir.parent() {
+            dirs.push(prefix.join("lib").join("opendownloader").join("bin"));
+        }
+        dirs.push(exe_dir.to_path_buf());
+    }
+    dirs
+}
+
+fn find_in_dirs(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
+    for dir in dirs {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Locate `yt-dlp` (user-updated managed dir first, then bundled bin dirs, then `PATH`).
+pub fn find_ytdlp() -> Option<PathBuf> {
+    let name = ytdlp_bin_name();
+    let managed = managed_bin_dir().join(name);
     if managed.is_file() {
         return Some(managed);
     }
-    find_in_path(ffmpeg_bin_name())
+    if let Some(bundled) = find_in_dirs(&bundled_bin_dirs(), name) {
+        return Some(bundled);
+    }
+    find_in_path(name)
+}
+
+/// Locate `ffmpeg` (managed dir first, then bundled bin dirs, then `PATH`).
+pub fn find_ffmpeg() -> Option<PathBuf> {
+    let name = ffmpeg_bin_name();
+    let managed = managed_bin_dir().join(name);
+    if managed.is_file() {
+        return Some(managed);
+    }
+    if let Some(bundled) = find_in_dirs(&bundled_bin_dirs(), name) {
+        return Some(bundled);
+    }
+    find_in_path(name)
 }
 
 pub fn tools_status() -> MediaToolsStatus {
@@ -83,7 +126,7 @@ pub fn find_js_runtime() -> Option<(&'static str, PathBuf)> {
 
     let mut candidates: Vec<(&'static str, PathBuf)> = Vec::new();
 
-    // 1. Managed bin dir
+    // 1. Managed bin dir (user-installed/updated overrides)
     let managed = managed_bin_dir();
     for &(kind, bin) in &[("deno", "deno"), ("bun", "bun"), ("node", "node"), ("quickjs", "qjs")] {
         let p = managed.join(exe(bin));
@@ -92,7 +135,17 @@ pub fn find_js_runtime() -> Option<(&'static str, PathBuf)> {
         }
     }
 
-    // 2. User home installs (deno, bun, nvm, fnm) — checked alongside PATH
+    // 2. Bundled bin dirs shipped with OpenDownloader (deno baked in)
+    for dir in bundled_bin_dirs() {
+        for &(kind, bin) in &[("deno", "deno"), ("bun", "bun"), ("node", "node"), ("quickjs", "qjs")] {
+            let p = dir.join(exe(bin));
+            if p.is_file() {
+                candidates.push((kind, p));
+            }
+        }
+    }
+
+    // 3. User home installs (deno, bun, nvm, fnm) — checked alongside PATH
     if let Some(home) = dirs::home_dir() {
         let deno_home = home.join(".deno").join("bin").join(exe("deno"));
         if deno_home.is_file() {
@@ -711,7 +764,54 @@ pub(crate) async fn execute(inner: Arc<Inner>, id: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{looks_like_media_url, output_template, parse_major_version, parse_progress_line};
+    use super::{
+        bundled_bin_dirs_for_exe, find_in_dirs, looks_like_media_url, output_template,
+        parse_major_version, parse_progress_line,
+    };
+    use std::path::PathBuf;
+
+    #[test]
+    fn bundled_dirs_cover_fhs_and_portable_layouts() {
+        let linux_deb = PathBuf::from("/usr/bin/opendownloader");
+        let dirs = bundled_bin_dirs_for_exe(&linux_deb);
+        assert_eq!(
+            dirs,
+            vec![
+                PathBuf::from("/usr/bin/bin"),
+                PathBuf::from("/usr/lib/opendownloader/bin"),
+                PathBuf::from("/usr/bin"),
+            ]
+        );
+
+        let portable = PathBuf::from("/opt/opendownloader/opendownloader");
+        let dirs = bundled_bin_dirs_for_exe(&portable);
+        assert_eq!(
+            dirs[0],
+            PathBuf::from("/opt/opendownloader/bin")
+        );
+        assert_eq!(
+            dirs[2],
+            PathBuf::from("/opt/opendownloader")
+        );
+    }
+
+    #[test]
+    fn find_in_dirs_respects_priority_order() {
+        let tmp = std::env::temp_dir().join(format!("od-media-test-{}", std::process::id()));
+        let first = tmp.join("first");
+        let second = tmp.join("second");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let f2 = second.join("tool");
+        std::fs::write(&f2, b"two").unwrap();
+        assert_eq!(find_in_dirs(&[first.clone(), second.clone()], "tool"), Some(f2.clone()));
+
+        let f1 = first.join("tool");
+        std::fs::write(&f1, b"one").unwrap();
+        assert_eq!(find_in_dirs(&[first.clone(), second.clone()], "tool"), Some(f1));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn parses_node_major_versions() {

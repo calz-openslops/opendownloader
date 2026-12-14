@@ -9,8 +9,11 @@ use opendownloader::{app, bridge, engine::Engine, tray};
 
 fn main() -> anyhow::Result<()> {
     // `--hidden` is used by the autostart entry: start straight into the tray.
+    // `--restarting` is passed by in-app Restart / auto-update so the new instance
+    // waits briefly for the previous process to release the bridge port.
     let args: Vec<String> = std::env::args().skip(1).collect();
     let start_hidden = args.iter().any(|a| a == "--hidden");
+    let restarting = args.iter().any(|a| a == "--restarting");
     let launch_target = args.into_iter().find(|a| !a.starts_with("--"));
 
     // tokio multi-thread runtime for all networking
@@ -24,6 +27,15 @@ fn main() -> anyhow::Result<()> {
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or(bridge::DEFAULT_PORT);
     let token = std::env::var("OPENDOWNLOADER_TOKEN").ok().filter(|s| !s.is_empty());
+
+    if restarting {
+        for _ in 0..50 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
 
     // Single instance: if already running, forward any magnet/URL arg or ask it to show its window.
     if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {

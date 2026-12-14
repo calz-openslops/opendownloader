@@ -946,6 +946,7 @@ pub struct App {
     cookies_draft: String,
     cookies_feedback: Option<(bool, String)>,
     update_state: Arc<Mutex<crate::updater::UpdateState>>,
+    auto_restart_triggered: bool,
     ignored_site_input: String,
 }
 
@@ -991,7 +992,20 @@ impl App {
             cookies_draft: String::new(),
             cookies_feedback: None,
             update_state: Arc::new(Mutex::new(crate::updater::UpdateState::Idle)),
+            auto_restart_triggered: false,
             ignored_site_input: String::new(),
+        }
+    }
+
+    fn restart_app(&mut self, ctx: &egui::Context) {
+        match crate::updater::spawn_restart_self() {
+            Ok(()) => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(err) => {
+                *self.update_state.lock().unwrap() = crate::updater::UpdateState::Error(err);
+            }
         }
     }
 
@@ -2094,7 +2108,10 @@ impl App {
                                         pill(ui, "UPDATING", p.primary_text, p.is_dark);
                                     }
                                     crate::updater::UpdateState::ReadyToRestart(_) => {
-                                        pill(ui, "UPDATED", p.success, p.is_dark);
+                                        pill(ui, "RESTARTING", p.success, p.is_dark);
+                                    }
+                                    crate::updater::UpdateState::InstallerLaunched(_) => {
+                                        pill(ui, "INSTALLER", p.success, p.is_dark);
                                     }
                                     crate::updater::UpdateState::OpenedBrowser(_) => {
                                         pill(ui, "OPENED", p.primary_text, p.is_dark);
@@ -2136,6 +2153,7 @@ impl App {
                                 )
                                 .clicked()
                                 {
+                                    self.auto_restart_triggered = false;
                                     self.engine.spawn_apply_update(
                                         info.clone(),
                                         self.update_state.clone(),
@@ -2159,7 +2177,22 @@ impl App {
                                         .color(p.accent_text),
                                 );
                             }
-                            crate::updater::UpdateState::ReadyToRestart(msg)
+                            crate::updater::UpdateState::ReadyToRestart(msg) => {
+                                ui.label(RichText::new(msg).size(10.5).color(p.success));
+                                ui.add_space(4.0);
+                                if gradient_button(
+                                    ui,
+                                    Vec2::new(ui.available_width(), 32.0),
+                                    "Restart now",
+                                    true,
+                                    p,
+                                )
+                                .clicked()
+                                {
+                                    self.restart_app(ui.ctx());
+                                }
+                            }
+                            crate::updater::UpdateState::InstallerLaunched(msg)
                             | crate::updater::UpdateState::OpenedBrowser(msg) => {
                                 ui.label(RichText::new(msg).size(10.5).color(p.success));
                             }
@@ -2191,6 +2224,16 @@ impl App {
                             .clicked()
                         {
                             self.engine.clear_finished();
+                        }
+                        if ui
+                            .add_sized(
+                                [ui.available_width(), 30.0],
+                                button_ghost("Restart OpenDownloader"),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            self.restart_app(ui.ctx());
                         }
                         if ui
                             .add_sized(
@@ -2466,6 +2509,23 @@ impl eframe::App for App {
         if self.engine.take_quit_request() {
             self.quitting = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+
+        // ---- auto-restart / auto-close after an in-app update completes ----
+        if !self.auto_restart_triggered {
+            let upd = self.update_state.lock().unwrap().clone();
+            match upd {
+                crate::updater::UpdateState::ReadyToRestart(_) => {
+                    self.auto_restart_triggered = true;
+                    self.restart_app(ctx);
+                }
+                crate::updater::UpdateState::InstallerLaunched(_) => {
+                    self.auto_restart_triggered = true;
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                _ => {}
+            }
         }
 
         // ---- run-in-background: cancel close + hide, keep downloads + bridge alive.

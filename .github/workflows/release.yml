@@ -56,7 +56,9 @@ jobs:
             libxcb-xfixes0-dev \
             libgl1-mesa-dev \
             rpm \
-            libfuse2
+            libfuse2 \
+            unzip \
+            xz-utils
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -75,6 +77,33 @@ jobs:
           cargo build --release --locked
           strip target/release/opendownloader
 
+      - name: Fetch baked-in media engine (yt-dlp, ffmpeg, ffprobe, deno)
+        run: |
+          set -euo pipefail
+          mkdir -p bundled-bin/linux /tmp/media-fetch
+
+          curl -fsSL -o bundled-bin/linux/yt-dlp \
+            "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux"
+          chmod 0755 bundled-bin/linux/yt-dlp
+
+          curl -fsSL -o /tmp/media-fetch/deno.zip \
+            "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip"
+          unzip -o /tmp/media-fetch/deno.zip deno -d bundled-bin/linux
+          chmod 0755 bundled-bin/linux/deno
+
+          curl -fsSL -o /tmp/media-fetch/ffmpeg.tar.xz \
+            "https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-linux64-lgpl.tar.xz"
+          mkdir -p /tmp/media-fetch/ffmpeg
+          tar -xJf /tmp/media-fetch/ffmpeg.tar.xz -C /tmp/media-fetch/ffmpeg
+          find /tmp/media-fetch/ffmpeg -type f \( -name ffmpeg -o -name ffprobe \) \
+            -exec install -m 0755 {} bundled-bin/linux/ \;
+          rm -rf /tmp/media-fetch
+
+          for bin in yt-dlp ffmpeg ffprobe deno; do
+            test -x "bundled-bin/linux/${bin}"
+          done
+          ls -lh bundled-bin/linux/
+
       - name: Build .deb and .rpm packages
         run: |
           mkdir -p dist
@@ -85,8 +114,12 @@ jobs:
         env:
           VERSION: ${{ needs.meta.outputs.version }}
         run: |
-          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/128x128/apps
+          mkdir -p AppDir/usr/bin AppDir/usr/lib/opendownloader/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/128x128/apps
           install -m 0755 target/release/opendownloader AppDir/usr/bin/opendownloader
+          install -m 0755 bundled-bin/linux/yt-dlp AppDir/usr/lib/opendownloader/bin/yt-dlp
+          install -m 0755 bundled-bin/linux/ffmpeg AppDir/usr/lib/opendownloader/bin/ffmpeg
+          install -m 0755 bundled-bin/linux/ffprobe AppDir/usr/lib/opendownloader/bin/ffprobe
+          install -m 0755 bundled-bin/linux/deno AppDir/usr/lib/opendownloader/bin/deno
           install -m 0644 opendownloader.desktop AppDir/opendownloader.desktop
           install -m 0644 opendownloader.desktop AppDir/usr/share/applications/opendownloader.desktop
           install -m 0644 icons/download.png AppDir/opendownloader.png
@@ -108,8 +141,12 @@ jobs:
           VERSION: ${{ needs.meta.outputs.version }}
         run: |
           STAGE="opendownloader-${VERSION}-linux-x86_64"
-          mkdir -p "${STAGE}/icons"
+          mkdir -p "${STAGE}/icons" "${STAGE}/bin"
           install -m 0755 target/release/opendownloader "${STAGE}/opendownloader"
+          install -m 0755 bundled-bin/linux/yt-dlp "${STAGE}/bin/yt-dlp"
+          install -m 0755 bundled-bin/linux/ffmpeg "${STAGE}/bin/ffmpeg"
+          install -m 0755 bundled-bin/linux/ffprobe "${STAGE}/bin/ffprobe"
+          install -m 0755 bundled-bin/linux/deno "${STAGE}/bin/deno"
           install -m 0644 opendownloader.desktop "${STAGE}/opendownloader.desktop"
           install -m 0644 icons/download.png "${STAGE}/icons/download.png"
           install -m 0644 README.md "${STAGE}/README.md"
@@ -149,6 +186,41 @@ jobs:
             echo "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           }
 
+      - name: Fetch baked-in media engine (yt-dlp, ffmpeg, ffprobe, deno)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $outDir = "bundled-bin\windows"
+          $tmpDir = Join-Path $env:TEMP "od-media-fetch"
+          New-Item -ItemType Directory -Force -Path $outDir, $tmpDir | Out-Null
+
+          curl.exe -fsSL -o "$outDir\yt-dlp.exe" `
+            "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          curl.exe -fsSL -o "$tmpDir\deno.zip" `
+            "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -Path "$tmpDir\deno.zip" -DestinationPath "$tmpDir\deno" -Force
+          Copy-Item "$tmpDir\deno\deno.exe" "$outDir\deno.exe" -Force
+
+          curl.exe -fsSL -o "$tmpDir\ffmpeg.zip" `
+            "https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-lgpl.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -Path "$tmpDir\ffmpeg.zip" -DestinationPath "$tmpDir\ffmpeg" -Force
+          Get-ChildItem -Path "$tmpDir\ffmpeg" -Recurse -Include ffmpeg.exe, ffprobe.exe | ForEach-Object {
+            Copy-Item $_.FullName -Destination (Join-Path $outDir $_.Name) -Force
+          }
+
+          Remove-Item -Recurse -Force $tmpDir
+          foreach ($bin in @("yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe", "deno.exe")) {
+            $p = Join-Path $outDir $bin
+            if (-not (Test-Path $p) -or (Get-Item $p).Length -lt 100000) {
+              throw "Missing or invalid bundled binary: $p"
+            }
+          }
+          Get-ChildItem $outDir
+
       - name: Build NSIS installer & portable zip
         shell: pwsh
         env:
@@ -164,8 +236,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $stage = "opendownloader-$env:VERSION-windows-x64"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          New-Item -ItemType Directory -Force -Path "$stage\bin" | Out-Null
           Copy-Item "target/release/opendownloader.exe" "$stage/"
+          Copy-Item "bundled-bin/windows/*.exe" "$stage/bin/"
           Copy-Item "README.md" "$stage/"
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/$stage-portable.zip" -Force
 

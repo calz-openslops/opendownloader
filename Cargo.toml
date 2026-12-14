@@ -1,6 +1,6 @@
 [package]
 name = "opendownloader"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2021"
 description = "Fast, robust, multithreaded downloader for Linux and Windows with browser-extension integration"
 license = "MIT"
@@ -40,16 +40,21 @@ lto = "thin"
 codegen-units = 1
 
 [package.metadata.deb]
-maintainer = "OpenDownloader Contributors"
+maintainer = "openslops"
 section = "net"
 priority = "optional"
 depends = "$auto"
 extended-description = """\
 OpenDownloader is a fast, robust, multithreaded download manager with parallel \
-byte-range segmentation, automatic retry/resume, system tray background mode, \
+byte-range segmentation, automatic retry/resume, BitTorrent support, baked-in \
+media engine (yt-dlp, ffmpeg, Deno), system tray background mode, \
 and a Manifest V3 browser extension."""
 assets = [
     ["target/release/opendownloader", "usr/bin/opendownloader", "755"],
+    ["bundled-bin/linux/yt-dlp", "usr/lib/opendownloader/bin/yt-dlp", "755"],
+    ["bundled-bin/linux/ffmpeg", "usr/lib/opendownloader/bin/ffmpeg", "755"],
+    ["bundled-bin/linux/ffprobe", "usr/lib/opendownloader/bin/ffprobe", "755"],
+    ["bundled-bin/linux/deno", "usr/lib/opendownloader/bin/deno", "755"],
     ["opendownloader.desktop", "usr/share/applications/opendownloader.desktop", "644"],
     ["icons/download.png", "usr/share/icons/hicolor/128x128/apps/opendownloader.png", "644"],
     ["README.md", "usr/share/doc/opendownloader/README.md", "644"],
@@ -58,6 +63,10 @@ assets = [
 [package.metadata.generate-rpm]
 assets = [
     { source = "target/release/opendownloader", dest = "/usr/bin/opendownloader", mode = "755" },
+    { source = "bundled-bin/linux/yt-dlp", dest = "/usr/lib/opendownloader/bin/yt-dlp", mode = "755" },
+    { source = "bundled-bin/linux/ffmpeg", dest = "/usr/lib/opendownloader/bin/ffmpeg", mode = "755" },
+    { source = "bundled-bin/linux/ffprobe", dest = "/usr/lib/opendownloader/bin/ffprobe", mode = "755" },
+    { source = "bundled-bin/linux/deno", dest = "/usr/lib/opendownloader/bin/deno", mode = "755" },
     { source = "opendownloader.desktop", dest = "/usr/share/applications/opendownloader.desktop", mode = "644" },
     { source = "icons/download.png", dest = "/usr/share/icons/hicolor/128x128/apps/opendownloader.png", mode = "644" },
     { source = "README.md", dest = "/usr/share/doc/opendownloader/README.md", mode = "644", doc = true },

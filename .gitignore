@@ -1,4 +1,5 @@
 /target
 /dist
+/bundled-bin
 *.odlstate
 *.part
