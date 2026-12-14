@@ -23,6 +23,11 @@ A **fast, robust, multithreaded download manager for Linux and Windows** — bui
 - **One-click `yt-dlp` setup:** Automatically downloads the standalone `yt-dlp` binary on first media download (or via **Settings → MEDIA ENGINE → Install / Update yt-dlp**). Automatically detects `ffmpeg` and JS runtimes (`deno`, `bun`, `node >= 22`, including `~/.nvm` / `~/.fnm` / `~/.deno`).
 - **Built-in Site Cookies:** Supports both **Pasted Netscape `cookies.txt`** (stored locally with `0600` permissions on Linux) and **Browser Cookie Profiles** (Firefox, Chrome, Brave, Edge, Chromium, Vivaldi, Opera) for authenticated or bot-checked sites.
 
+### BitTorrent (`magnet:` & `.torrent`)
+- Built-in pure-Rust BitTorrent engine (`librqbit` with DHT, trackers, and peer exchange).
+- Paste any `magnet:` link or `.torrent` URL, **drag-and-drop a `.torrent` file** onto the window, or right-click a magnet link in the browser extension → **Download with OpenDownloader**.
+- Live peer count, download speed, progress bar, Pause/Resume, Cancel, and **Open folder / Open file** on completion.
+
 ### Modern Neon2 UI & System Tray
 - **Night & Light modes** (V2 Neon2 palette in [Style.md](Style.md)) configurable in **Settings → APPEARANCE**.
 - **System tray background mode:**
@@ -96,6 +101,7 @@ src/
   engine.rs      Engine/Inner: queue, settings, cookies.txt, autostart, updates
   download.rs    segmented parallel HTTP engine: probe, chunking, retry, resume, verify
   media.rs       yt-dlp + ffmpeg + JS runtime media download engine
+  torrent.rs     pure-Rust BitTorrent (magnet: & .torrent) engine via librqbit
   updater.rs     GitHub Releases check & cross-platform updater
   http.rs        reqwest client + server probing
   retry.rs       RetryPolicy: exponential backoff + jitter + Retry-After

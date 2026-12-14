@@ -407,7 +407,7 @@ fn format_args(format: MediaFormat, has_ffmpeg: bool) -> Result<Vec<String>, Str
             "0",
         ],
         (MediaFormat::AudioM4a, false) => vec!["-f", "ba[ext=m4a]/ba/b"],
-        (MediaFormat::Direct, _) => vec![],
+        (MediaFormat::Direct | MediaFormat::Torrent, _) => vec![],
     };
     Ok(args.into_iter().map(String::from).collect())
 }

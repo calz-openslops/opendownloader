@@ -46,6 +46,8 @@ pub enum MediaFormat {
     /// Standard fast multithreaded HTTP file downloader.
     #[default]
     Direct,
+    /// BitTorrent (`magnet:` link or `.torrent` file/URL).
+    Torrent,
     /// Best available video + audio merged into MP4 (via yt-dlp).
     VideoBest,
     /// Up to 1080p MP4 (via yt-dlp).
@@ -61,8 +63,9 @@ pub enum MediaFormat {
 }
 
 impl MediaFormat {
-    pub const ALL: [MediaFormat; 7] = [
+    pub const ALL: [MediaFormat; 8] = [
         MediaFormat::Direct,
+        MediaFormat::Torrent,
         MediaFormat::VideoBest,
         MediaFormat::Video1080,
         MediaFormat::Video720,
@@ -71,13 +74,18 @@ impl MediaFormat {
         MediaFormat::AudioM4a,
     ];
 
+    pub fn is_torrent(self) -> bool {
+        matches!(self, MediaFormat::Torrent)
+    }
+
     pub fn is_media(self) -> bool {
-        !matches!(self, MediaFormat::Direct)
+        !matches!(self, MediaFormat::Direct | MediaFormat::Torrent)
     }
 
     pub fn label(self) -> &'static str {
         match self {
             MediaFormat::Direct => "Direct file",
+            MediaFormat::Torrent => "Torrent (BitTorrent)",
             MediaFormat::VideoBest => "Video (Best MP4)",
             MediaFormat::Video1080 => "Video (1080p MP4)",
             MediaFormat::Video720 => "Video (720p MP4)",
@@ -90,6 +98,7 @@ impl MediaFormat {
     pub fn short_tag(self) -> Option<&'static str> {
         match self {
             MediaFormat::Direct => None,
+            MediaFormat::Torrent => Some("TORRENT"),
             MediaFormat::VideoBest => Some("MP4"),
             MediaFormat::Video1080 => Some("1080P"),
             MediaFormat::Video720 => Some("720P"),
@@ -102,6 +111,7 @@ impl MediaFormat {
     pub fn from_str_opt(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "direct" | "file" => Some(Self::Direct),
+            "torrent" | "magnet" | "bittorrent" => Some(Self::Torrent),
             "video_best" | "video" | "mp4" | "best" => Some(Self::VideoBest),
             "video_1080" | "1080p" | "1080" => Some(Self::Video1080),
             "video_720" | "720p" | "720" => Some(Self::Video720),
@@ -357,16 +367,33 @@ impl Engine {
         let settings = self.inner.settings.lock().unwrap().clone();
 
         let url = opts.url.trim().to_string();
+        let format = opts.format.unwrap_or_else(|| {
+            if crate::torrent::is_torrent_source(&url) {
+                MediaFormat::Torrent
+            } else {
+                MediaFormat::Direct
+            }
+        });
         let forced_name = opts.filename.clone().filter(|s| !s.trim().is_empty()).map(|s| crate::filename::sanitize(&s));
         let display_name = forced_name
             .clone()
+            .or_else(|| {
+                if format.is_torrent() {
+                    crate::torrent::display_name_from_source(&url)
+                } else {
+                    None
+                }
+            })
             .or_else(|| reqwest::Url::parse(&url).ok().and_then(|u| crate::filename::filename_from_url(&u)))
             .unwrap_or_else(|| "download".to_string());
 
         let dest_dir = opts.dest_dir.clone().unwrap_or_else(|| settings.download_dir.clone());
-        let connections = opts.connections.unwrap_or(settings.connections).clamp(1, 64);
+        let connections = if format.is_torrent() {
+            0
+        } else {
+            opts.connections.unwrap_or(settings.connections).clamp(1, 64)
+        };
 
-        let format = opts.format.unwrap_or(MediaFormat::Direct);
         let snap = DownloadSnapshot {
             id,
             url,
@@ -399,11 +426,13 @@ impl Engine {
 
     fn spawn(&self, id: u64) {
         let inner = self.inner.clone();
-        let is_media = inner
+        let fmt = inner
             .snapshot(id)
-            .map(|d| d.format.is_media())
-            .unwrap_or(false);
-        let task = if is_media {
+            .map(|d| d.format)
+            .unwrap_or(MediaFormat::Direct);
+        let task = if fmt.is_torrent() {
+            self.inner.handle.spawn(crate::torrent::execute(inner, id))
+        } else if fmt.is_media() {
             self.inner.handle.spawn(crate::media::execute(inner, id))
         } else {
             self.inner.handle.spawn(crate::download::execute(inner, id))

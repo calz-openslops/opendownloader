@@ -9,7 +9,9 @@ use opendownloader::{app, bridge, engine::Engine, tray};
 
 fn main() -> anyhow::Result<()> {
     // `--hidden` is used by the autostart entry: start straight into the tray.
-    let start_hidden = std::env::args().any(|a| a == "--hidden");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let start_hidden = args.iter().any(|a| a == "--hidden");
+    let launch_target = args.into_iter().find(|a| !a.starts_with("--"));
 
     // tokio multi-thread runtime for all networking
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
@@ -23,10 +25,11 @@ fn main() -> anyhow::Result<()> {
         .unwrap_or(bridge::DEFAULT_PORT);
     let token = std::env::var("OPENDOWNLOADER_TOKEN").ok().filter(|s| !s.is_empty());
 
-    // Single instance: if already running, ask it to show its window and exit.
-    // A hidden autostart launch stays quiet when the app is already up.
+    // Single instance: if already running, forward any magnet/URL arg or ask it to show its window.
     if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-        if !start_hidden {
+        if let Some(ref target) = launch_target {
+            request_open_target(port, token.as_deref(), target);
+        } else if !start_hidden {
             request_show(port);
         }
         return Ok(());
@@ -36,6 +39,19 @@ fn main() -> anyhow::Result<()> {
         let _guard = rt.enter();
         Engine::new(rt.handle().clone(), config_dir.clone())
     };
+
+    if let Some(target) = launch_target {
+        let format = if opendownloader::torrent::is_torrent_source(&target) {
+            Some(opendownloader::engine::MediaFormat::Torrent)
+        } else {
+            None
+        };
+        engine.push_pending(opendownloader::engine::AddOptions {
+            url: target,
+            format,
+            ..Default::default()
+        });
+    }
 
     // Keep an existing autostart entry in sync (adds --hidden / current path).
     if engine.settings().auto_start {
@@ -106,5 +122,25 @@ fn request_show(port: u16) {
         use std::io::Write;
         let _ = stream.write_all(b"GET /show HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n");
         let _ = stream.flush();
+    }
+}
+
+/// Forward a CLI magnet/URL/.torrent target to an already-running instance.
+fn request_open_target(port: u16, token: Option<&str>, target: &str) {
+    let payload = serde_json::json!({ "url": target }).to_string();
+    if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+        use std::io::Write;
+        let token_hdr = token
+            .map(|t| format!("X-OpenDownloader-Token: {t}\r\n"))
+            .unwrap_or_default();
+        let req = format!(
+            "POST /request HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n{token_hdr}Content-Length: {}\r\n\r\n{}",
+            payload.len(),
+            payload
+        );
+        let _ = stream.write_all(req.as_bytes());
+        let _ = stream.flush();
+    } else {
+        request_show(port);
     }
 }

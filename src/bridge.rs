@@ -197,10 +197,10 @@ fn parse_add_json(v: &Value) -> Result<AddOptions, String> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "missing 'url'".to_string())?;
 
-    // basic scheme check
+    // basic scheme check: allow http(s) and magnet: links
     match reqwest::Url::parse(&url) {
-        Ok(u) if u.scheme() == "http" || u.scheme() == "https" => {}
-        _ => return Err("only http(s) URLs are supported".to_string()),
+        Ok(u) if matches!(u.scheme(), "http" | "https" | "magnet") => {}
+        _ => return Err("only http(s) and magnet: URLs are supported".to_string()),
     }
 
     let filename = v.get("filename").and_then(|x| x.as_str()).map(|s| s.to_string()).filter(|s| !s.is_empty());
@@ -217,7 +217,14 @@ fn parse_add_json(v: &Value) -> Result<AddOptions, String> {
     let format = v
         .get("format")
         .and_then(|x| x.as_str())
-        .and_then(crate::engine::MediaFormat::from_str_opt);
+        .and_then(crate::engine::MediaFormat::from_str_opt)
+        .or_else(|| {
+            if crate::torrent::is_torrent_source(&url) {
+                Some(crate::engine::MediaFormat::Torrent)
+            } else {
+                None
+            }
+        });
 
     // optional extra headers object
     let mut headers = Vec::new();

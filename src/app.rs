@@ -1027,7 +1027,9 @@ impl App {
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|| self.default_dest());
         let format = o.format.unwrap_or_else(|| {
-            if crate::media::looks_like_media_url(&o.url) {
+            if crate::torrent::is_torrent_source(&o.url) {
+                MediaFormat::Torrent
+            } else if crate::media::looks_like_media_url(&o.url) {
                 MediaFormat::VideoBest
             } else {
                 MediaFormat::Direct
@@ -1155,8 +1157,12 @@ impl App {
                         .margin(Margin::symmetric(10.0, 8.0))
                         .hint_text("https://…"),
                 );
-                if url_resp.changed() && pop.format == MediaFormat::Direct && crate::media::looks_like_media_url(&pop.url) {
-                    pop.format = MediaFormat::VideoBest;
+                if url_resp.changed() && pop.format == MediaFormat::Direct {
+                    if crate::torrent::is_torrent_source(&pop.url) {
+                        pop.format = MediaFormat::Torrent;
+                    } else if crate::media::looks_like_media_url(&pop.url) {
+                        pop.format = MediaFormat::VideoBest;
+                    }
                 }
                 ui.add_space(10.0);
 
@@ -1170,7 +1176,13 @@ impl App {
                             ui.selectable_value(&mut pop.format, fmt, fmt.label());
                         }
                     });
-                if pop.format.is_media() {
+                if pop.format.is_torrent() {
+                    ui.label(
+                        RichText::new("Uses built-in BitTorrent engine (DHT + trackers) for magnet: links & .torrent files.")
+                            .size(10.5)
+                            .color(p.accent_text),
+                    );
+                } else if pop.format.is_media() {
                     let hint = match self.cookie_source {
                         CookieSource::None => {
                             "Uses yt-dlp (+ ffmpeg when installed) for video/audio extraction."
@@ -2231,7 +2243,7 @@ impl App {
     fn update_speeds(&mut self, list: &[DownloadSnapshot]) {
         let now = Instant::now();
         for d in list {
-            if d.format.is_media() {
+            if d.format.is_media() || d.format.is_torrent() {
                 let spd = if d.status.is_active() { d.speed_bps } else { 0.0 };
                 self.speeds.insert(d.id, spd);
                 continue;
@@ -2366,14 +2378,16 @@ fn draw_download(ui: &mut Ui, d: &DownloadSnapshot, speed: f64, engine: &Engine,
                                 engine.remove(d.id);
                             }
                             if !d.dest_path.is_empty() {
+                                let dest = std::path::Path::new(&d.dest_path);
                                 if action_button(ui, "Open folder").clicked() {
-                                    if let Some(parent) =
-                                        std::path::Path::new(&d.dest_path).parent()
-                                    {
-                                        open_path(&parent.to_string_lossy());
-                                    }
+                                    let folder = if dest.is_dir() {
+                                        dest
+                                    } else {
+                                        dest.parent().unwrap_or(dest)
+                                    };
+                                    open_path(&folder.to_string_lossy());
                                 }
-                                if action_button(ui, "Open file").clicked() {
+                                if dest.is_file() && action_button(ui, "Open file").clicked() {
                                     open_path(&d.dest_path);
                                 }
                             }
@@ -2404,7 +2418,11 @@ fn draw_download(ui: &mut Ui, d: &DownloadSnapshot, speed: f64, engine: &Engine,
                             }
                             None => meta.push(fmt_size(d.downloaded)),
                         }
-                        if d.connections > 1 {
+                        if d.format.is_torrent() {
+                            if d.status.is_active() {
+                                meta.push(format!("{} peers", d.connections));
+                            }
+                        } else if d.connections > 1 {
                             meta.push(format!("{} conn", d.connections));
                         }
                         if d.retries_total > 0 {
@@ -2478,6 +2496,29 @@ impl eframe::App for App {
         if self.start_hidden && self.frames >= 2 {
             self.start_hidden = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+
+        // accept dropped `.torrent` files onto the window
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        for f in dropped {
+            if let Some(path) = f.path {
+                if path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("torrent"))
+                    .unwrap_or(false)
+                {
+                    self.open_popup_opts(
+                        AddOptions {
+                            url: path.to_string_lossy().to_string(),
+                            format: Some(MediaFormat::Torrent),
+                            ..Default::default()
+                        },
+                        ".torrent file",
+                    );
+                    break;
+                }
+            }
         }
 
         // pull downloads requested from the browser bridge; show popup
@@ -2560,7 +2601,7 @@ impl eframe::App for App {
                                 egui::TextEdit::singleline(&mut self.new_url)
                                     .frame(false)
                                     .margin(Margin::symmetric(10.0, 8.0))
-                                    .hint_text("Paste a download link…"),
+                                    .hint_text("Paste a download link, YouTube URL, or magnet: link…"),
                             );
                             let pressed_enter =
                                 resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -2614,7 +2655,7 @@ impl eframe::App for App {
                             );
                             ui.add_space(4.0);
                             ui.label(
-                                RichText::new("Paste a link above or send one from your browser.")
+                                RichText::new("Paste a link or magnet: URI above, drop a .torrent file here, or send from your browser.")
                                     .size(12.5)
                                     .color(p.muted),
                             );

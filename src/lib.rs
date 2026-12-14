@@ -8,5 +8,6 @@ pub mod http;
 pub mod media;
 pub mod retry;
 pub mod state;
+pub mod torrent;
 pub mod tray;
 pub mod updater;

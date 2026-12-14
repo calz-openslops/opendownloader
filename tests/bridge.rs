@@ -134,4 +134,14 @@ async fn request_queues_pending_popup() {
     let blocked_json: serde_json::Value = blocked.json().await.unwrap();
     assert_eq!(blocked_json["ignored"], true);
     assert!(engine.drain_pending().is_empty());
+
+    // magnet: link accepted and auto-detected as Torrent
+    let mag: serde_json::Value = client
+        .post(format!("{base}/request"))
+        .json(&serde_json::json!({"url": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu"}))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(mag["ok"], true);
+    let mag_pending = engine.drain_pending();
+    assert_eq!(mag_pending.len(), 1);
+    assert_eq!(mag_pending[0].format, Some(opendownloader::engine::MediaFormat::Torrent));
 }

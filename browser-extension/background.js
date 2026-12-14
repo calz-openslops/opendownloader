@@ -558,8 +558,9 @@ api.contextMenus.onClicked.addListener((info, tab) => {
   const isPageVideo = info.menuItemId === "od-page-video";
   const url = isPageVideo ? (info.pageUrl || (tab && tab.url)) : (info.linkUrl || info.srcUrl || info.pageUrl);
   const referrer = (tab && tab.url) || info.pageUrl || null;
-  if (!url || !/^https?:/i.test(url)) return;
-  const format = isPageVideo || isVideoPageUrl(url) ? "video_best" : null;
+  if (!url || !/^(https?:|magnet:)/i.test(url)) return;
+  const isTorrent = /^magnet:/i.test(url) || /\.torrent(\?|$)/i.test(url);
+  const format = isTorrent ? "torrent" : (isPageVideo || isVideoPageUrl(url) ? "video_best" : null);
   sendToApp(url, referrer, null, format)
     .then(() => notify("OpenDownloader", "Choose format & folder in the OpenDownloader window."))
     .catch((e) => notify("OpenDownloader error", `Could not reach the app. Is OpenDownloader running? (${e.message})`));
