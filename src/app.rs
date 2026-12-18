@@ -961,6 +961,7 @@ impl App {
         configure_style(&cc.egui_ctx, s.theme);
         let logo = load_logo_texture(&cc.egui_ctx);
         crate::tray::set_ui_context(cc.egui_ctx.clone());
+        crate::tray::set_window_handle(cc);
         App {
             engine,
             logo,
@@ -2545,17 +2546,25 @@ impl eframe::App for App {
         }
         // restore window on request (e.g. `/show`, tray click, browser handoff)
         if self.engine.take_show_request() {
+            self.start_hidden = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            self.start_hidden = false;
+            crate::tray::focus_window_on_ui_thread();
+            ctx.request_repaint();
         }
 
-        // Autostart `--hidden`: eframe shows the window after the first painted
-        // frame, so hide on the next frame (avoids a permanently visible window).
+        // Autostart `--hidden`: on Linux/X11 eframe shows the window after the first painted
+        // frame, so hide on frame 2. On Windows `.with_visible(false)` already starts hidden,
+        // and hiding again on frame 2 would race with the user opening the window from tray.
+        #[cfg(not(target_os = "windows"))]
         if self.start_hidden && self.frames >= 2 {
             self.start_hidden = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+        #[cfg(target_os = "windows")]
+        if self.start_hidden {
+            self.start_hidden = false;
         }
 
         // accept dropped `.torrent` files onto the window

@@ -9,14 +9,97 @@ use crate::engine::{
     now_unix, set_status, update, Inner, Status, CONTROL_CANCEL, CONTROL_PAUSE,
 };
 use librqbit::api::TorrentIdOrHash;
+use librqbit::storage::filesystem::FilesystemStorageFactory;
+use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, Session, SessionOptions, TorrentStatsState,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, ManagedTorrentShared, Session,
+    SessionOptions, TorrentMetadata, TorrentStatsState,
 };
+use std::any::TypeId;
+use std::io::IoSlice;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::OnceCell;
+
+/// Filesystem storage wrapper that skips upfront `set_len(file_size)` pre-allocation
+/// during torrent initialization so 200+ GiB torrents do not stall non-sparse filesystems
+/// (exFAT, NTFS, FUSE, USB drives) in uninterruptible kernel D-state.
+#[derive(Clone, Copy, Default)]
+struct NoPreallocStorageFactory;
+
+struct NoPreallocStorage {
+    inner: Box<dyn TorrentStorage>,
+}
+
+impl StorageFactory for NoPreallocStorageFactory {
+    type Storage = NoPreallocStorage;
+
+    fn create(
+        &self,
+        shared: &ManagedTorrentShared,
+        metadata: &TorrentMetadata,
+    ) -> anyhow::Result<Self::Storage> {
+        let fs = FilesystemStorageFactory::default().create(shared, metadata)?;
+        Ok(NoPreallocStorage {
+            inner: Box::new(fs),
+        })
+    }
+
+    fn is_type_id(&self, type_id: TypeId) -> bool {
+        type_id == TypeId::of::<FilesystemStorageFactory>() || type_id == TypeId::of::<Self>()
+    }
+
+    fn clone_box(&self) -> BoxStorageFactory {
+        self.boxed()
+    }
+}
+
+impl TorrentStorage for NoPreallocStorage {
+    fn init(
+        &mut self,
+        shared: &ManagedTorrentShared,
+        metadata: &TorrentMetadata,
+    ) -> anyhow::Result<()> {
+        self.inner.init(shared, metadata)
+    }
+
+    fn pread_exact(&self, file_id: usize, offset: u64, buf: &mut [u8]) -> anyhow::Result<()> {
+        self.inner.pread_exact(file_id, offset, buf)
+    }
+
+    fn pwrite_all(&self, file_id: usize, offset: u64, buf: &[u8]) -> anyhow::Result<()> {
+        self.inner.pwrite_all(file_id, offset, buf)
+    }
+
+    fn pwrite_all_vectored(
+        &self,
+        file_id: usize,
+        offset: u64,
+        bufs: [IoSlice<'_>; 2],
+    ) -> anyhow::Result<usize> {
+        self.inner.pwrite_all_vectored(file_id, offset, bufs)
+    }
+
+    fn remove_file(&self, file_id: usize, filename: &Path) -> anyhow::Result<()> {
+        self.inner.remove_file(file_id, filename)
+    }
+
+    fn remove_directory_if_empty(&self, path: &Path) -> anyhow::Result<()> {
+        self.inner.remove_directory_if_empty(path)
+    }
+
+    fn ensure_file_length(&self, _file_id: usize, _length: u64) -> anyhow::Result<()> {
+        // Deliberately skip upfront `set_len` pre-allocation; files grow on write.
+        Ok(())
+    }
+
+    fn take(&self) -> anyhow::Result<Box<dyn TorrentStorage>> {
+        let taken = self.inner.take()?;
+        Ok(Box::new(NoPreallocStorage { inner: taken }))
+    }
+}
 
 static SHARED_SESSION: OnceCell<Arc<Session>> = OnceCell::const_new();
 
@@ -75,6 +158,8 @@ async fn get_session(default_dir: PathBuf) -> Result<Arc<Session>, String> {
             let opts = SessionOptions {
                 persistence: None,
                 fastresume: false,
+                concurrent_init_limit: Some(1),
+                default_storage_factory: Some(NoPreallocStorageFactory.boxed()),
                 client_name_and_version: Some(format!(
                     "OpenDownloader {}",
                     env!("CARGO_PKG_VERSION")
@@ -184,6 +269,7 @@ pub(crate) async fn execute(inner: Arc<Inner>, id: u64) {
     };
 
     let mut tick = tokio::time::interval(Duration::from_millis(350));
+    let mut disk_checked = false;
 
     loop {
         tick.tick().await;
@@ -206,6 +292,28 @@ pub(crate) async fn execute(inner: Arc<Inner>, id: u64) {
         }
 
         let stats = handle.stats();
+
+        // Fail fast if the destination disk cannot hold a huge torrent.
+        if !disk_checked && stats.total_bytes > 0 {
+            disk_checked = true;
+            let needed = stats.total_bytes.saturating_sub(stats.progress_bytes);
+            if let Some(avail) = crate::state::free_disk_space(&snap.dest_dir) {
+                if avail < needed {
+                    let _ = session.delete(TorrentIdOrHash::Id(tid), true).await;
+                    update(&inner, id, |d| {
+                        d.status = Status::Failed;
+                        d.speed_bps = 0.0;
+                        d.error = Some(format!(
+                            "Not enough free disk space in {}: need {}, only {} available",
+                            snap.dest_dir.display(),
+                            crate::state::format_bytes(needed),
+                            crate::state::format_bytes(avail)
+                        ));
+                    });
+                    return;
+                }
+            }
+        }
         let live_speed = stats
             .live
             .as_ref()

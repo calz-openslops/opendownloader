@@ -16,10 +16,128 @@ pub fn set_ui_context(ctx: egui::Context) {
     let _ = UI_CTX.set(ctx);
 }
 
+#[cfg(target_os = "windows")]
+static WIN_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Capture the native window handle so background threads (tray & localhost bridge)
+/// can unhide/restore or close a hidden Win32 window even when Windows stops delivering
+/// `WM_PAINT` messages to hidden windows.
+pub fn set_window_handle(_cc: &eframe::CreationContext<'_>) {
+    #[cfg(target_os = "windows")]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = _cc.window_handle() {
+            if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+                WIN_HWND.store(win32.hwnd.get(), std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 fn wake() {
     if let Some(ctx) = UI_CTX.get() {
         ctx.request_repaint();
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win32 {
+    pub const SW_SHOWNOACTIVATE: i32 = 4;
+    pub const SW_SHOW: i32 = 5;
+    pub const SW_RESTORE: i32 = 9;
+    pub const WM_CLOSE: u32 = 0x0010;
+    pub const RDW_INVALIDATE: u32 = 0x0001;
+    pub const RDW_INTERNALPAINT: u32 = 0x0002;
+
+    #[link(name = "user32")]
+    extern "system" {
+        pub fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+        pub fn ShowWindowAsync(hwnd: isize, n_cmd_show: i32) -> i32;
+        pub fn IsIconic(hwnd: isize) -> i32;
+        pub fn IsWindowVisible(hwnd: isize) -> i32;
+        pub fn BringWindowToTop(hwnd: isize) -> i32;
+        pub fn SetForegroundWindow(hwnd: isize) -> i32;
+        pub fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+        pub fn RedrawWindow(
+            hwnd: isize,
+            lprc_update: *const core::ffi::c_void,
+            hrgn_update: isize,
+            flags: u32,
+        ) -> i32;
+    }
+}
+
+/// Wake and reveal the main window from any thread (tray icon, localhost bridge, etc.).
+pub fn wake_show() {
+    #[cfg(target_os = "windows")]
+    {
+        let hwnd = WIN_HWND.load(std::sync::atomic::Ordering::SeqCst);
+        if hwnd != 0 {
+            unsafe {
+                let cmd = if win32::IsIconic(hwnd) != 0 {
+                    win32::SW_RESTORE
+                } else {
+                    win32::SW_SHOW
+                };
+                win32::ShowWindowAsync(hwnd, cmd);
+                win32::RedrawWindow(
+                    hwnd,
+                    core::ptr::null(),
+                    0,
+                    win32::RDW_INVALIDATE | win32::RDW_INTERNALPAINT,
+                );
+                win32::BringWindowToTop(hwnd);
+                win32::SetForegroundWindow(hwnd);
+            }
+        }
+    }
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    wake();
+}
+
+/// Wake the main window so a tray/background Quit request is always processed immediately.
+pub fn wake_quit() {
+    #[cfg(target_os = "windows")]
+    {
+        let hwnd = WIN_HWND.load(std::sync::atomic::Ordering::SeqCst);
+        if hwnd != 0 {
+            unsafe {
+                if win32::IsWindowVisible(hwnd) == 0 {
+                    // Hidden Win32 windows do not receive WM_PAINT; briefly reveal without
+                    // stealing focus so winit/eframe immediately runs the close frame.
+                    win32::ShowWindowAsync(hwnd, win32::SW_SHOWNOACTIVATE);
+                }
+                win32::PostMessageW(hwnd, win32::WM_CLOSE, 0, 0);
+            }
+        }
+        // Fail-safe: guarantee Quit from tray always terminates even if the GL surface stalls.
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            std::process::exit(0);
+        });
+    }
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    wake();
+}
+
+/// Ensure the native window is restored and focused on the UI thread after unhiding.
+pub fn focus_window_on_ui_thread() {
+    #[cfg(target_os = "windows")]
+    {
+        let hwnd = WIN_HWND.load(std::sync::atomic::Ordering::SeqCst);
+        if hwnd != 0 {
+            unsafe {
+                let cmd = if win32::IsIconic(hwnd) != 0 {
+                    win32::SW_RESTORE
+                } else {
+                    win32::SW_SHOW
+                };
+                win32::ShowWindow(hwnd, cmd);
+                win32::BringWindowToTop(hwnd);
+                win32::SetForegroundWindow(hwnd);
+            }
+        }
     }
 }
 
@@ -225,7 +343,6 @@ mod platform {
 
 #[cfg(target_os = "windows")]
 mod platform {
-    use super::wake;
     use crate::engine::Engine;
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -280,10 +397,8 @@ mod platform {
             while let Ok(ev) = rx.recv() {
                 if ev.id == show_id {
                     eng_menu.request_show();
-                    wake();
                 } else if ev.id == quit_id {
                     eng_menu.request_quit();
-                    wake();
                 }
             }
         });
@@ -302,7 +417,6 @@ mod platform {
                         ..
                     } => {
                         engine.request_show();
-                        wake();
                     }
                     _ => {}
                 }

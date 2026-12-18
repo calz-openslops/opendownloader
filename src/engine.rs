@@ -540,6 +540,7 @@ impl Engine {
     /// Queue a download request for the GUI to show a "choose folder" popup (does NOT auto-start).
     pub fn push_pending(&self, opts: AddOptions) {
         self.inner.pending.lock().unwrap().push(opts);
+        self.request_show();
     }
 
     /// Take all pending add-requests (e.g. from the browser bridge).
@@ -550,6 +551,7 @@ impl Engine {
     /// Request the GUI to show/focus the window (e.g. from `/show` or single-instance relaunch).
     pub fn request_show(&self) {
         self.inner.show_request.store(true, Ordering::SeqCst);
+        crate::tray::wake_show();
     }
 
     pub fn take_show_request(&self) -> bool {
@@ -559,6 +561,7 @@ impl Engine {
     /// Request a full quit (tray menu / settings button), even in background mode.
     pub fn request_quit(&self) {
         self.inner.quit_request.store(true, Ordering::SeqCst);
+        crate::tray::wake_quit();
     }
 
     pub fn take_quit_request(&self) -> bool {
