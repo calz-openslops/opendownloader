@@ -1,0 +1,11 @@
+# Statically link the Microsoft C runtime into Windows builds so opendownloader.exe
+# runs on clean Windows installs without the Visual C++ Redistributable
+# (prevents "VCRUNTIME140.dll was not found" on launch).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.i686-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
