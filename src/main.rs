@@ -29,7 +29,7 @@ fn main() -> anyhow::Result<()> {
     let token = std::env::var("OPENDOWNLOADER_TOKEN").ok().filter(|s| !s.is_empty());
 
     if restarting {
-        for _ in 0..50 {
+        for _ in 0..150 {
             if std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
                 break;
             }
@@ -71,9 +71,30 @@ fn main() -> anyhow::Result<()> {
     }
 
     // browser-extension bridge on 127.0.0.1
-    {
+    let bridge_handle = {
         let _guard = rt.enter();
-        bridge::spawn(engine.clone(), port, token.clone(), config_dir.clone());
+        bridge::spawn(engine.clone(), port, token.clone(), config_dir.clone())
+    };
+
+    // On Unix/Linux, catch SIGTERM/SIGINT (sent during OS shutdown/reboot) so we
+    // cleanly flush active `.part` + `.odlstate` + `downloads.json` before exiting.
+    #[cfg(unix)]
+    {
+        let eng_sig = engine.clone();
+        rt.spawn(async move {
+            use tokio::signal::unix::{signal, SignalKind};
+            let mut sigterm = signal(SignalKind::terminate()).ok();
+            let mut sigint = signal(SignalKind::interrupt()).ok();
+            tokio::select! {
+                _ = async {
+                    if let Some(ref mut s) = sigterm { s.recv().await; } else { std::future::pending::<()>().await; }
+                } => {}
+                _ = async {
+                    if let Some(ref mut s) = sigint { s.recv().await; } else { std::future::pending::<()>().await; }
+                } => {}
+            }
+            eng_sig.request_quit();
+        });
     }
 
     // Tray icon first, so a hidden autostart launch knows whether the user can
@@ -110,6 +131,11 @@ fn main() -> anyhow::Result<()> {
             )) as Box<dyn eframe::App>)
         }),
     );
+
+    // Free the localhost bridge port immediately so a `--restarting` instance can
+    // take over without waiting, then cleanly flush all active downloads & state.
+    bridge_handle.stop();
+    engine.shutdown();
 
     // Stop the tray service before tearing down the runtime.
     drop(tray);

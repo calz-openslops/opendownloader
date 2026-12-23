@@ -295,6 +295,8 @@ pub(crate) struct Inner {
     pub show_request: AtomicBool,
     pub quit_request: AtomicBool,
     pub config_dir: PathBuf,
+    pub last_downloads_save: AtomicU64,
+    pub downloads_save_lock: Mutex<()>,
 }
 
 impl Inner {
@@ -316,10 +318,44 @@ impl Inner {
     fn settings_path(&self) -> PathBuf {
         self.config_dir.join("settings.json")
     }
+    fn downloads_path(&self) -> PathBuf {
+        self.config_dir.join("downloads.json")
+    }
     pub fn save_settings(&self) {
         let s = self.settings.lock().unwrap().clone();
         if let Ok(data) = serde_json::to_vec_pretty(&s) {
             let _ = crate::state::write_atomic(&self.settings_path(), &data);
+        }
+    }
+    pub fn save_downloads(&self) {
+        let list = self.downloads.lock().unwrap().clone();
+        self.write_downloads_list(&list);
+        self.last_downloads_save.store(now_unix(), Ordering::Relaxed);
+    }
+    pub fn save_downloads_throttled(&self) {
+        let now = now_unix();
+        let prev = self.last_downloads_save.load(Ordering::Relaxed);
+        if now.saturating_sub(prev) >= 3
+            && self
+                .last_downloads_save
+                .compare_exchange(prev, now, Ordering::SeqCst, Ordering::Relaxed)
+                .is_ok()
+        {
+            let list = self.downloads.lock().unwrap().clone();
+            self.write_downloads_list(&list);
+        }
+    }
+    fn write_downloads_list(&self, list: &[DownloadSnapshot]) {
+        let _guard = self.downloads_save_lock.lock().unwrap();
+        let path = self.downloads_path();
+        if let Ok(data) = serde_json::to_vec_pretty(list) {
+            if crate::state::write_atomic(&path, &data).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+                }
+            }
         }
     }
 }
@@ -336,21 +372,62 @@ impl Engine {
         let client = crate::http::build_client().expect("failed to build HTTP client");
         let settings = load_settings(&config_dir).unwrap_or_default();
         let max_concurrent = settings.max_concurrent.max(1);
+
+        let (restored, resume_ids, max_id) = load_and_reconcile_downloads(&config_dir, &settings);
+        let mut controls = HashMap::with_capacity(restored.len());
+        for d in &restored {
+            let init = if d.status == Status::Paused {
+                CONTROL_PAUSE
+            } else {
+                CONTROL_RUN
+            };
+            controls.insert(d.id, Arc::new(AtomicU8::new(init)));
+        }
+
         let inner = Arc::new(Inner {
             handle,
             client,
-            downloads: Mutex::new(Vec::new()),
-            controls: Mutex::new(HashMap::new()),
+            downloads: Mutex::new(restored),
+            controls: Mutex::new(controls),
             tasks: Mutex::new(HashMap::new()),
-            next_id: AtomicU64::new(1),
+            next_id: AtomicU64::new(max_id.saturating_add(1).max(1)),
             settings: Mutex::new(settings),
             permits: Arc::new(Semaphore::new(max_concurrent)),
             pending: Mutex::new(Vec::new()),
             show_request: AtomicBool::new(false),
             quit_request: AtomicBool::new(false),
             config_dir,
+            last_downloads_save: AtomicU64::new(0),
+            downloads_save_lock: Mutex::new(()),
         });
-        Engine { inner }
+        let engine = Engine { inner };
+
+        if !resume_ids.is_empty() {
+            engine.inner.save_downloads();
+            // Auto-resume downloads that were actively running when the app/machine shut down.
+            // Wait briefly so the GUI and system network interfaces finish settling on boot.
+            let eng = engine.clone();
+            engine.inner.handle.spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                for id in resume_ids {
+                    let should_start = eng
+                        .inner
+                        .snapshot(id)
+                        .map(|d| d.status == Status::Queued)
+                        .unwrap_or(false)
+                        && eng
+                            .inner
+                            .control_for(id)
+                            .map(|c| c.load(Ordering::SeqCst) == CONTROL_RUN)
+                            .unwrap_or(false);
+                    if should_start {
+                        eng.spawn(id);
+                    }
+                }
+            });
+        }
+
+        engine
     }
 
     pub fn list(&self) -> Vec<DownloadSnapshot> {
@@ -420,6 +497,7 @@ impl Engine {
 
         self.inner.downloads.lock().unwrap().push(snap);
         self.inner.controls.lock().unwrap().insert(id, Arc::new(AtomicU8::new(CONTROL_RUN)));
+        self.inner.save_downloads();
         self.spawn(id);
         id
     }
@@ -458,15 +536,19 @@ impl Engine {
 
     /// Check GitHub Releases for a newer OpenDownloader version.
     pub fn spawn_check_update(&self, state: Arc<Mutex<crate::updater::UpdateState>>) {
-        let client = self.inner.client.clone();
         self.inner.handle.spawn(async move {
             *state.lock().unwrap() = crate::updater::UpdateState::Checking;
-            let next = match crate::updater::check_for_updates(&client).await {
-                Ok(Some(info)) => crate::updater::UpdateState::Available(info),
-                Ok(None) => crate::updater::UpdateState::UpToDate,
+            crate::tray::wake_ui();
+            let next = match crate::updater::build_updater_client() {
+                Ok(client) => match crate::updater::check_for_updates(&client).await {
+                    Ok(Some(info)) => crate::updater::UpdateState::Available(info),
+                    Ok(None) => crate::updater::UpdateState::UpToDate,
+                    Err(e) => crate::updater::UpdateState::Error(e),
+                },
                 Err(e) => crate::updater::UpdateState::Error(e),
             };
             *state.lock().unwrap() = next;
+            crate::tray::wake_ui();
         });
     }
 
@@ -476,15 +558,21 @@ impl Engine {
         info: crate::updater::UpdateInfo,
         state: Arc<Mutex<crate::updater::UpdateState>>,
     ) {
-        let client = self.inner.client.clone();
         self.inner.handle.spawn(async move {
-            *state.lock().unwrap() =
-                crate::updater::UpdateState::Downloading(info.latest_version.clone());
-            let next = match crate::updater::apply_update(&client, &info).await {
-                Ok(done) => done,
+            *state.lock().unwrap() = crate::updater::UpdateState::Downloading {
+                version: info.latest_version.clone(),
+                progress: None,
+            };
+            crate::tray::wake_ui();
+            let next = match crate::updater::build_updater_client() {
+                Ok(client) => match crate::updater::apply_update(&client, &info, Some(state.clone())).await {
+                    Ok(done) => done,
+                    Err(e) => crate::updater::UpdateState::Error(e),
+                },
                 Err(e) => crate::updater::UpdateState::Error(e),
             };
             *state.lock().unwrap() = next;
+            crate::tray::wake_ui();
         });
     }
 
@@ -492,12 +580,26 @@ impl Engine {
         if let Some(c) = self.inner.control_for(id) {
             c.store(CONTROL_PAUSE, Ordering::SeqCst);
         }
+        // If queued and not yet spawned (e.g. during boot auto-resume grace period),
+        // transition immediately to Paused and persist.
+        let was_queued_without_task = self
+            .inner
+            .snapshot(id)
+            .map(|d| d.status == Status::Queued)
+            .unwrap_or(false)
+            && !self.inner.tasks.lock().unwrap().contains_key(&id);
+        if was_queued_without_task {
+            update(&self.inner, id, |d| {
+                d.status = Status::Paused;
+                d.speed_bps = 0.0;
+            });
+        }
     }
 
     pub fn resume(&self, id: u64) {
-        // only resume paused/failed; ignore if currently active
+        // only resume paused/failed/canceled; ignore if currently active or completed
         if let Some(d) = self.inner.snapshot(id) {
-            if d.status.is_active() {
+            if d.status.is_active() || d.status == Status::Completed {
                 return;
             }
         }
@@ -505,7 +607,11 @@ impl Engine {
             d.status = Status::Queued;
             d.error = None;
         });
-        if let Some(c) = self.inner.control_for(id) {
+        {
+            let mut controls = self.inner.controls.lock().unwrap();
+            let c = controls
+                .entry(id)
+                .or_insert_with(|| Arc::new(AtomicU8::new(CONTROL_RUN)));
             c.store(CONTROL_RUN, Ordering::SeqCst);
         }
         self.spawn(id);
@@ -522,7 +628,8 @@ impl Engine {
         }
         // if it's not running, mark canceled + clean up files
         let active = self.inner.snapshot(id).map(|d| d.status.is_active()).unwrap_or(false);
-        if !active {
+        let has_task = self.inner.tasks.lock().unwrap().contains_key(&id);
+        if !active || !has_task {
             update(&self.inner, id, |d| d.status = Status::Canceled);
             remove_partials(&self.inner, id);
         }
@@ -535,6 +642,61 @@ impl Engine {
         self.inner.downloads.lock().unwrap().retain(|d| d.id != id);
         self.inner.controls.lock().unwrap().remove(&id);
         self.inner.tasks.lock().unwrap().remove(&id);
+        self.inner.save_downloads();
+    }
+
+    /// Gracefully flush all active downloads to disk and persist `downloads.json`
+    /// before process exit (Quit, Restart, OS shutdown, or SIGTERM).
+    /// Downloads that were actively running are saved with `Status::Downloading` so
+    /// they automatically resume on next launch; explicitly paused downloads remain `Paused`.
+    pub fn shutdown(&self) {
+        let active_ids: Vec<u64> = {
+            let list = self.inner.downloads.lock().unwrap();
+            list.iter()
+                .filter(|d| d.status.is_active())
+                .map(|d| d.id)
+                .collect()
+        };
+
+        if !active_ids.is_empty() {
+            // Ask every active worker to flush its buffers, sync_data(.part), and save .odlstate.
+            for &id in &active_ids {
+                if let Some(c) = self.inner.control_for(id) {
+                    let _ = c.compare_exchange(
+                        CONTROL_RUN,
+                        CONTROL_PAUSE,
+                        Ordering::SeqCst,
+                        Ordering::Relaxed,
+                    );
+                }
+            }
+
+            // Wait up to 1.5s for workers to finish flushing cleanly.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+            while std::time::Instant::now() < deadline {
+                let any_running = {
+                    let tasks = self.inner.tasks.lock().unwrap();
+                    active_ids
+                        .iter()
+                        .any(|id| tasks.get(id).map(|h| !h.is_finished()).unwrap_or(false))
+                };
+                if !any_running {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+        }
+
+        // Snapshot final download list; restore active status for shutdown-interrupted items
+        // so they resume automatically on next boot/restart.
+        let mut to_save = self.inner.downloads.lock().unwrap().clone();
+        for d in &mut to_save {
+            d.speed_bps = 0.0;
+            if active_ids.contains(&d.id) && d.status == Status::Paused {
+                d.status = Status::Downloading;
+            }
+        }
+        self.inner.write_downloads_list(&to_save);
     }
 
     /// Queue a download request for the GUI to show a "choose folder" popup (does NOT auto-start).
@@ -684,6 +846,7 @@ impl Engine {
 
     pub fn clear_finished(&self) {
         self.inner.downloads.lock().unwrap().retain(|d| d.status.is_active() || d.status == Status::Paused);
+        self.inner.save_downloads();
     }
 
     // ---- settings ----
@@ -731,9 +894,29 @@ fn part_with_suffix(dest: &std::path::Path) -> PathBuf {
 // ---- shared mutation helpers used by download.rs ----
 
 pub(crate) fn update(inner: &Arc<Inner>, id: u64, f: impl FnOnce(&mut DownloadSnapshot)) {
-    let mut list = inner.downloads.lock().unwrap();
-    if let Some(d) = list.iter_mut().find(|d| d.id == id) {
-        f(d);
+    let mut significant = false;
+    let mut touched = false;
+    {
+        let mut list = inner.downloads.lock().unwrap();
+        if let Some(d) = list.iter_mut().find(|d| d.id == id) {
+            let prev_status = d.status;
+            let prev_name = d.filename.clone();
+            let prev_dest = d.dest_path.clone();
+            let prev_total = d.total_size;
+            let prev_err = d.error.clone();
+            f(d);
+            touched = true;
+            significant = d.status != prev_status
+                || d.filename != prev_name
+                || d.dest_path != prev_dest
+                || d.total_size != prev_total
+                || d.error != prev_err;
+        }
+    }
+    if significant {
+        inner.save_downloads();
+    } else if touched {
+        inner.save_downloads_throttled();
     }
 }
 
@@ -742,7 +925,13 @@ pub(crate) fn set_status(inner: &Arc<Inner>, id: u64, status: Status) {
 }
 
 pub(crate) fn update_downloaded(inner: &Arc<Inner>, id: u64, downloaded: u64) {
-    update(inner, id, |d| d.downloaded = downloaded);
+    {
+        let mut list = inner.downloads.lock().unwrap();
+        if let Some(d) = list.iter_mut().find(|d| d.id == id) {
+            d.downloaded = downloaded;
+        }
+    }
+    inner.save_downloads_throttled();
 }
 
 pub fn now_unix() -> u64 {
@@ -752,6 +941,124 @@ pub fn now_unix() -> u64 {
 fn load_settings(config_dir: &std::path::Path) -> Option<Settings> {
     let data = std::fs::read(config_dir.join("settings.json")).ok()?;
     serde_json::from_slice(&data).ok()
+}
+
+fn load_downloads(config_dir: &std::path::Path) -> Vec<DownloadSnapshot> {
+    let Ok(data) = std::fs::read(config_dir.join("downloads.json")) else {
+        return Vec::new();
+    };
+    serde_json::from_slice(&data).unwrap_or_default()
+}
+
+/// Load persisted downloads, reconcile progress against on-disk `.odlstate`/`.part` files,
+/// recover any orphaned `.odlstate` sidecars in `settings.download_dir`, and return
+/// `(downloads, ids_to_auto_resume, max_id)`.
+fn load_and_reconcile_downloads(
+    config_dir: &std::path::Path,
+    settings: &Settings,
+) -> (Vec<DownloadSnapshot>, Vec<u64>, u64) {
+    let mut list = load_downloads(config_dir);
+    let mut resume_ids = Vec::new();
+    let mut max_id = 0u64;
+
+    for d in &mut list {
+        max_id = max_id.max(d.id);
+        d.speed_bps = 0.0;
+
+        // Reconcile durable progress for incomplete direct HTTP downloads from sidecar state.
+        if d.format == MediaFormat::Direct
+            && d.status != Status::Completed
+            && d.status != Status::Canceled
+            && !d.dest_path.is_empty()
+        {
+            let dest = std::path::Path::new(&d.dest_path);
+            let part = part_with_suffix(dest);
+            let st_path = crate::state::state_path_for(&part);
+            if let Some(st) = crate::state::load(&st_path) {
+                if let Ok(meta) = std::fs::metadata(&st.part_path) {
+                    d.downloaded = crate::state::recovered_downloaded_bytes(&st, meta.len());
+                    if st.total_size.is_some() {
+                        d.total_size = st.total_size;
+                    }
+                }
+            } else if dest.is_file() && !part.exists() {
+                // Edge case: power loss happened right after `.part -> dest` rename
+                // before `downloads.json` recorded Completed.
+                if let Ok(meta) = std::fs::metadata(dest) {
+                    let len = meta.len();
+                    if d.total_size.map(|t| t == len).unwrap_or(len > 0) {
+                        d.downloaded = len;
+                        d.total_size = Some(len);
+                        d.status = Status::Completed;
+                        d.finished_unix = Some(now_unix());
+                        d.error = None;
+                    }
+                }
+            }
+        }
+
+        if d.status.is_active() {
+            d.status = Status::Queued;
+            d.error = None;
+            resume_ids.push(d.id);
+        }
+    }
+
+    // Also recover any orphaned `.part.odlstate` files in the default download directory
+    // (e.g. downloads interrupted on v1.0.4 before `downloads.json` existed).
+    if let Ok(rd) = std::fs::read_dir(&settings.download_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("odlstate") {
+                continue;
+            }
+            let Some(st) = crate::state::load(&p) else {
+                continue;
+            };
+            let part_path = std::path::Path::new(&st.part_path);
+            let Ok(part_meta) = std::fs::metadata(part_path) else {
+                continue;
+            };
+            let already_known = list.iter().any(|d| {
+                (!d.dest_path.is_empty() && d.dest_path == st.dest_path)
+                    || (d.url == st.url && d.status != Status::Completed)
+            });
+            if already_known {
+                continue;
+            }
+            max_id = max_id.saturating_add(1);
+            let dest_dir = std::path::Path::new(&st.dest_path)
+                .parent()
+                .map(|x| x.to_path_buf())
+                .unwrap_or_else(|| settings.download_dir.clone());
+            let downloaded = crate::state::recovered_downloaded_bytes(&st, part_meta.len());
+            list.push(DownloadSnapshot {
+                id: max_id,
+                url: st.url,
+                final_url: st.final_url,
+                filename: st.filename,
+                forced_name: None,
+                dest_dir,
+                dest_path: st.dest_path,
+                total_size: st.total_size,
+                downloaded,
+                speed_bps: 0.0,
+                status: Status::Paused,
+                error: None,
+                connections: settings.connections,
+                retries_total: st.retries_total,
+                added_unix: now_unix(),
+                finished_unix: None,
+                referrer: None,
+                cookies: None,
+                headers: Vec::new(),
+                sha256: st.sha256,
+                format: MediaFormat::Direct,
+            });
+        }
+    }
+
+    (list, resume_ids, max_id)
 }
 
 /// Enable or disable launch-at-login (`~/.config/autostart` on Linux, `HKCU\...\Run` on Windows).

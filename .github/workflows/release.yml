@@ -292,6 +292,10 @@ jobs:
 
           # Firefox Add-ons (AMO): MV3 event-page scripts + Gecko ID + data collection metadata
           ff_m = dict(base)
+          ff_perms = [p for p in ff_m.get("permissions", []) if p != "downloads.ui"]
+          if "webRequestBlocking" not in ff_perms:
+              ff_perms.append("webRequestBlocking")
+          ff_m["permissions"] = ff_perms
           ff_m["background"] = {"scripts": ["background.js"]}
           gecko = ff_m.setdefault("browser_specific_settings", {}).setdefault("gecko", {})
           gecko["id"] = "opendownloader@openslops.com"

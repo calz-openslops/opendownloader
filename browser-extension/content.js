@@ -11,6 +11,7 @@
   if (!api || !api.runtime) return;
 
   let enabled = true;
+  let autoIntercept = false;
   let siteIgnored = false;
   let dismissed = false;
   let activeVideo = null;
@@ -30,8 +31,9 @@
   }
 
   try {
-    api.storage.local.get({ floatingButton: true }).then((s) => {
+    api.storage.local.get({ floatingButton: true, autoIntercept: false }).then((s) => {
       enabled = s.floatingButton !== false;
+      autoIntercept = !!s.autoIntercept;
       if (!enabled && hostEl) hostEl.style.display = "none";
     }).catch(() => {});
     if (api.storage.onChanged) {
@@ -40,6 +42,9 @@
           enabled = changes.floatingButton.newValue !== false;
           if (!enabled && hostEl) hostEl.style.display = "none";
         }
+        if (changes.autoIntercept) {
+          autoIntercept = !!changes.autoIntercept.newValue;
+        }
         if (changes.ignoredSites) {
           refreshIgnoredState();
         }
@@ -47,6 +52,38 @@
     }
   } catch (_e) {}
   refreshIgnoredState();
+
+  // When auto-intercept is active, intercept direct `<a download href="http(s)://...">`
+  // clicks before the browser starts a native download or shows its download popup.
+  document.addEventListener(
+    "click",
+    (e) => {
+      if (!autoIntercept || siteIgnored) return;
+      if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) {
+        return;
+      }
+      const target = e.target && e.target.closest ? e.target.closest("a[href][download]") : null;
+      if (!target) return;
+      const href = target.href;
+      if (!href || !/^https?:/i.test(href)) return;
+      if (href.startsWith("http://127.0.0.1") || href.startsWith("http://localhost")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const suggested = (target.getAttribute("download") || "").trim() || null;
+      const format = /\.torrent(\?|$)/i.test(href) ? "torrent" : "direct";
+      api.runtime
+        .sendMessage({
+          type: "SEND_TO_APP",
+          url: href,
+          referrer: location.href,
+          filename: suggested,
+          format,
+          notifyOnError: true,
+        })
+        .catch(() => {});
+    },
+    true
+  );
 
   function scanDomMedia() {
     if (siteIgnored) return;

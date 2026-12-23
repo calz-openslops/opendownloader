@@ -94,7 +94,7 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
 }
 
 /// Atomically write `contents` to `path` without calling `fsync` (suitable for
-/// frequent progress checkpoints during huge downloads so we don't stall disk writeback).
+/// non-critical metadata where durability across sudden power loss is not required).
 pub fn write_atomic_fast(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     write_atomic_inner(path, contents, false)
 }
@@ -117,11 +117,52 @@ fn write_atomic_inner(path: &Path, contents: &[u8], fsync: bool) -> std::io::Res
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    if let Err(e) = std::fs::rename(&tmp, path) {
+    let rename_res = rename_with_retry(&tmp, path);
+    if let Err(e) = rename_res {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
+    #[cfg(unix)]
+    if fsync {
+        if let Some(parent) = path.parent() {
+            if let Ok(dir) = std::fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+        }
+    }
     Ok(())
+}
+
+fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        // On Windows, AV scanners or Search Indexer can briefly hold a handle on `to`,
+        // causing transient PermissionDenied / sharing violations during atomic replace.
+        let mut last_err = None;
+        for attempt in 0..6 {
+            match std::fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    last_err = Some(e);
+                    if attempt < 5 {
+                        std::thread::sleep(std::time::Duration::from_millis(20 * (attempt + 1)));
+                    }
+                }
+            }
+        }
+        Err(last_err.unwrap())
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(from, to)
+    }
+}
+
+/// Flush file data for `path` to storage (`fdatasync` / `FlushFileBuffers`) so
+/// any `.odlstate` checkpoint written afterward cannot reference unflushed bytes.
+pub fn sync_file_data(path: &Path) -> std::io::Result<()> {
+    let f = std::fs::OpenOptions::new().write(true).open(path)?;
+    f.sync_data()
 }
 
 pub fn load(path: &Path) -> Option<DownloadState> {
@@ -138,7 +179,39 @@ pub fn save(state: &DownloadState) -> std::io::Result<()> {
 pub fn save_checkpoint(state: &DownloadState) -> std::io::Result<()> {
     let path = state_path_for(Path::new(&state.part_path));
     let data = serde_json::to_vec(state).unwrap_or_default();
-    write_atomic_fast(&path, &data)
+    // `.odlstate` is only ~1-2 KiB, so `write_atomic` (`sync_all` + rename) is fast
+    // and guarantees a sudden power loss never leaves a 0-byte corrupted sidecar.
+    write_atomic(&path, &data)
+}
+
+/// Compute how many durable bytes are recorded in `state`, clamped to `part_len`.
+pub fn recovered_downloaded_bytes(state: &DownloadState, part_len: u64) -> u64 {
+    if state.mode == "chunked" {
+        let total = state.total_size.unwrap_or(part_len);
+        let next_off = if state.next_offset > 0 {
+            state.next_offset.min(total)
+        } else if !state.chunks.is_empty() {
+            total
+        } else {
+            0
+        };
+        let eff_next = next_off.min(part_len);
+        let mut remaining_active = 0u64;
+        for c in &state.chunks {
+            if c.start >= eff_next || c.start > c.end {
+                continue;
+            }
+            let end = c.end.min(eff_next - 1);
+            let len = end - c.start + 1;
+            let done = c.done.min(len);
+            remaining_active = remaining_active.saturating_add(len.saturating_sub(done));
+        }
+        eff_next.saturating_sub(remaining_active)
+    } else if state.single_done > 0 {
+        part_len.min(state.single_done)
+    } else {
+        part_len
+    }
 }
 
 /// Return available free bytes for the calling user on the filesystem containing `dir`.

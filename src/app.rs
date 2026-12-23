@@ -914,6 +914,13 @@ fn list_mounts() -> Vec<SubDir> {
     out
 }
 
+pub const EXT_URL_CHROME: &str =
+    "https://chromewebstore.google.com/detail/imfaaiamkklfolellkekddjegnkclplf?utm_source=item-share-cb";
+pub const EXT_URL_EDGE: &str =
+    "https://microsoftedge.microsoft.com/addons/detail/opendownloader/nonoiichdokmpnjgkjcnlgmnkmgklnol";
+pub const EXT_URL_FIREFOX: &str =
+    "https://addons.mozilla.org/en-US/firefox/addon/opendownloader_by_openslops/";
+
 pub struct App {
     engine: Engine,
     logo: Option<TextureHandle>,
@@ -998,8 +1005,8 @@ impl App {
         }
     }
 
-    fn restart_app(&mut self, ctx: &egui::Context) {
-        match crate::updater::spawn_restart_self() {
+    fn restart_app(&mut self, ctx: &egui::Context, override_exe: Option<&std::path::Path>) {
+        match crate::updater::spawn_restart_self(override_exe) {
             Ok(()) => {
                 self.quitting = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1992,6 +1999,45 @@ impl App {
                         }
 
                         ui.add_space(14.0);
+                        section_label(ui, "BROWSER EXTENSION", p);
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(
+                                "Install the OpenDownloader extension for your browser to intercept downloads and capture web media.",
+                            )
+                            .size(10.5)
+                            .color(p.muted),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            let third = ((ui.available_width() - 16.0) / 3.0).max(70.0);
+                            if ui
+                                .add_sized([third, 30.0], button_ghost("Chrome"))
+                                .on_hover_text("Install from Chrome Web Store")
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                open_path(EXT_URL_CHROME);
+                            }
+                            if ui
+                                .add_sized([third, 30.0], button_ghost("Edge"))
+                                .on_hover_text("Install from Microsoft Edge Add-ons")
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                open_path(EXT_URL_EDGE);
+                            }
+                            if ui
+                                .add_sized([third, 30.0], button_ghost("Firefox"))
+                                .on_hover_text("Install from Firefox Add-ons (AMO)")
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                open_path(EXT_URL_FIREFOX);
+                            }
+                        });
+
+                        ui.add_space(14.0);
                         section_label(ui, "IGNORED SITES", p);
                         ui.add_space(2.0);
                         ui.label(
@@ -2105,10 +2151,10 @@ impl App {
                                             p.is_dark,
                                         );
                                     }
-                                    crate::updater::UpdateState::Downloading(_) => {
+                                    crate::updater::UpdateState::Downloading { .. } => {
                                         pill(ui, "UPDATING", p.primary_text, p.is_dark);
                                     }
-                                    crate::updater::UpdateState::ReadyToRestart(_) => {
+                                    crate::updater::UpdateState::ReadyToRestart { .. } => {
                                         pill(ui, "RESTARTING", p.success, p.is_dark);
                                     }
                                     crate::updater::UpdateState::InstallerLaunched(_) => {
@@ -2127,7 +2173,7 @@ impl App {
                         let busy = matches!(
                             upd_snapshot,
                             crate::updater::UpdateState::Checking
-                                | crate::updater::UpdateState::Downloading(_)
+                                | crate::updater::UpdateState::Downloading { .. }
                         );
                         if !busy {
                             if ui
@@ -2138,6 +2184,7 @@ impl App {
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .clicked()
                             {
+                                self.auto_restart_triggered = false;
                                 self.engine.spawn_check_update(self.update_state.clone());
                             }
                         }
@@ -2171,15 +2218,22 @@ impl App {
                                     open_path(&info.release_url);
                                 }
                             }
-                            crate::updater::UpdateState::Downloading(ver) => {
+                            crate::updater::UpdateState::Downloading { version, progress } => {
+                                let label = match progress {
+                                    Some(pct) => format!("Downloading v{version} ({pct}%)…"),
+                                    None => format!("Downloading v{version}…"),
+                                };
                                 ui.label(
-                                    RichText::new(format!("Downloading v{ver}…"))
+                                    RichText::new(label)
                                         .size(10.5)
                                         .color(p.accent_text),
                                 );
                             }
-                            crate::updater::UpdateState::ReadyToRestart(msg) => {
-                                ui.label(RichText::new(msg).size(10.5).color(p.success));
+                            crate::updater::UpdateState::ReadyToRestart {
+                                message,
+                                restart_path,
+                            } => {
+                                ui.label(RichText::new(message).size(10.5).color(p.success));
                                 ui.add_space(4.0);
                                 if gradient_button(
                                     ui,
@@ -2190,7 +2244,7 @@ impl App {
                                 )
                                 .clicked()
                                 {
-                                    self.restart_app(ui.ctx());
+                                    self.restart_app(ui.ctx(), restart_path.as_deref());
                                 }
                             }
                             crate::updater::UpdateState::InstallerLaunched(msg)
@@ -2199,6 +2253,17 @@ impl App {
                             }
                             crate::updater::UpdateState::Error(err) => {
                                 ui.label(RichText::new(err).size(10.5).color(p.danger));
+                                ui.add_space(4.0);
+                                if ui
+                                    .add_sized(
+                                        [ui.available_width(), 28.0],
+                                        button_ghost("Open releases page"),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    open_path(crate::updater::RELEASES_PAGE);
+                                }
                             }
                             _ => {}
                         }
@@ -2234,7 +2299,7 @@ impl App {
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked()
                         {
-                            self.restart_app(ui.ctx());
+                            self.restart_app(ui.ctx(), None);
                         }
                         if ui
                             .add_sized(
@@ -2516,13 +2581,14 @@ impl eframe::App for App {
         if !self.auto_restart_triggered {
             let upd = self.update_state.lock().unwrap().clone();
             match upd {
-                crate::updater::UpdateState::ReadyToRestart(_) => {
+                crate::updater::UpdateState::ReadyToRestart { restart_path, .. } => {
                     self.auto_restart_triggered = true;
-                    self.restart_app(ctx);
+                    self.restart_app(ctx, restart_path.as_deref());
                 }
                 crate::updater::UpdateState::InstallerLaunched(_) => {
                     self.auto_restart_triggered = true;
                     self.quitting = true;
+                    self.engine.request_quit();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 _ => {}
@@ -2835,14 +2901,7 @@ impl eframe::App for App {
 }
 
 fn open_path(p: &str) {
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("explorer").arg(p).spawn();
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(p).spawn();
-    }
+    crate::updater::open_url(p);
 }
 
 pub fn fmt_size(bytes: u64) -> String {

@@ -15,10 +15,19 @@ const DEFAULTS = {
   ignoredSites: [],        // domains where extension skips sniffing & intercepting
 };
 
-// Cached ignored sites fetched from the local desktop app (`GET /ignored`)
+// Cached settings & ignored sites for zero-latency synchronous download interception
+let cachedCfg = { ...DEFAULTS };
+let cfgLoaded = false;
 let appIgnoredSites = [];
 let localIgnoredSites = [];
 let lastAppSync = 0;
+let appOnline = false;
+let lastAppPing = 0;
+
+const IS_FIREFOX =
+  typeof globalThis.browser !== "undefined" &&
+  typeof navigator !== "undefined" &&
+  /Firefox/i.test(navigator.userAgent || "");
 
 // Per-tab detected network/DOM media streams: Map<tabId, Map<url, MediaItem>>
 const tabMedia = new Map();
@@ -55,15 +64,40 @@ const VIDEO_PAGE_HOSTS = [
 
 async function getCfg() {
   try {
-    const stored = await api.storage.local.get(DEFAULTS);
+    const stored = await api.storage.local.get({ ...DEFAULTS, _appIgnoredSites: [] });
     const merged = { ...DEFAULTS, ...stored };
+    cachedCfg = merged;
+    cfgLoaded = true;
     if (Array.isArray(merged.ignoredSites)) {
       localIgnoredSites = merged.ignoredSites;
+    }
+    if (Array.isArray(stored._appIgnoredSites) && appIgnoredSites.length === 0) {
+      appIgnoredSites = stored._appIgnoredSites;
     }
     return merged;
   } catch (_e) {
     return { ...DEFAULTS };
   }
+}
+
+// Hide Chrome/Edge's native download bubble/shelf while auto-intercept is active
+// so only the OpenDownloader desktop popup appears.
+function setBrowserDownloadUiEnabled(enabled) {
+  try {
+    if (api.downloads && typeof api.downloads.setUiOptions === "function") {
+      const res = api.downloads.setUiOptions({ enabled: !!enabled });
+      if (res && typeof res.catch === "function") res.catch(() => {});
+      return;
+    }
+    if (api.downloads && typeof api.downloads.setShelfEnabled === "function") {
+      api.downloads.setShelfEnabled(!!enabled);
+    }
+  } catch (_e) { /* downloads.ui unsupported in this browser */ }
+}
+
+function applyDownloadUiPolicy(cfg) {
+  const c = cfg || cachedCfg;
+  setBrowserDownloadUiEnabled(!c.autoIntercept);
 }
 
 function normalizeSiteRule(raw) {
@@ -126,12 +160,20 @@ async function syncAppIgnoredSites(force) {
     const headers = {};
     if (cfg.token) headers["X-OpenDownloader-Token"] = cfg.token;
     const resp = await fetch(`http://127.0.0.1:${cfg.port}/ignored`, { headers });
-    if (!resp.ok) return;
+    if (!resp.ok) {
+      appOnline = false;
+      return;
+    }
+    appOnline = true;
+    lastAppPing = now;
     const j = await resp.json();
     if (j && j.ok && Array.isArray(j.ignored_sites)) {
       appIgnoredSites = j.ignored_sites;
+      api.storage.local.set({ _appIgnoredSites: appIgnoredSites }).catch(() => {});
     }
-  } catch (_e) { /* desktop app offline */ }
+  } catch (_e) {
+    appOnline = false;
+  }
 }
 
 async function pushAppIgnoredChange(body) {
@@ -145,21 +187,52 @@ async function pushAppIgnoredChange(body) {
       body: JSON.stringify(body),
     });
     if (resp.ok) {
+      appOnline = true;
+      lastAppPing = Date.now();
       const j = await resp.json();
       if (j && j.ok && Array.isArray(j.ignored_sites)) {
         appIgnoredSites = j.ignored_sites;
+        api.storage.local.set({ _appIgnoredSites: appIgnoredSites }).catch(() => {});
       }
     }
-  } catch (_e) { /* desktop app offline */ }
+  } catch (_e) {
+    appOnline = false;
+  }
 }
 
-// Keep local ignoredSites cache warm on startup & storage changes
-getCfg().then(() => syncAppIgnoredSites(true)).catch(() => {});
+// Keep local settings, download UI policy, and ignoredSites cache warm on startup & changes
+function bootstrapState() {
+  getCfg()
+    .then((cfg) => {
+      applyDownloadUiPolicy(cfg);
+      return syncAppIgnoredSites(true);
+    })
+    .catch(() => {});
+}
+bootstrapState();
+try {
+  if (api.runtime && api.runtime.onStartup) {
+    api.runtime.onStartup.addListener(bootstrapState);
+  }
+  if (api.runtime && api.runtime.onInstalled) {
+    api.runtime.onInstalled.addListener(bootstrapState);
+  }
+} catch (_e) {}
 try {
   if (api.storage && api.storage.onChanged) {
     api.storage.onChanged.addListener((changes) => {
+      if (changes.port) cachedCfg.port = changes.port.newValue ?? DEFAULTS.port;
+      if (changes.token) cachedCfg.token = changes.token.newValue ?? DEFAULTS.token;
+      if (changes.forwardCookies) cachedCfg.forwardCookies = changes.forwardCookies.newValue !== false;
+      if (changes.floatingButton) cachedCfg.floatingButton = changes.floatingButton.newValue !== false;
+      if (changes.autoIntercept) {
+        cachedCfg.autoIntercept = !!changes.autoIntercept.newValue;
+        applyDownloadUiPolicy(cachedCfg);
+        if (cachedCfg.autoIntercept) syncAppIgnoredSites(true).catch(() => {});
+      }
       if (changes.ignoredSites && Array.isArray(changes.ignoredSites.newValue)) {
         localIgnoredSites = changes.ignoredSites.newValue;
+        cachedCfg.ignoredSites = changes.ignoredSites.newValue;
       }
     });
   }
@@ -415,8 +488,16 @@ async function sendToApp(url, referrer, filename, format) {
   if (cfg.token) headers["X-OpenDownloader-Token"] = cfg.token;
 
   const endpoint = `http://127.0.0.1:${cfg.port}/request`;
-  const resp = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify(payload) });
+  let resp;
+  try {
+    resp = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify(payload) });
+  } catch (e) {
+    appOnline = false;
+    throw e;
+  }
   if (!resp.ok) throw new Error(`app responded ${resp.status}`);
+  appOnline = true;
+  lastAppPing = Date.now();
   return resp.json();
 }
 
@@ -524,7 +605,11 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await sendToApp(msg.url, ref, msg.filename || null, msg.format || null);
         sendResponse({ ok: true });
       } catch (e) {
-        sendResponse({ ok: false, error: e.message || String(e) });
+        const err = e.message || String(e);
+        if (msg.notifyOnError) {
+          notify("OpenDownloader", `Could not reach the desktop app. Start OpenDownloader and retry. (${err})`);
+        }
+        sendResponse({ ok: false, error: err });
       }
     })();
     return true;
@@ -567,16 +652,110 @@ api.contextMenus.onClicked.addListener((info, tab) => {
 });
 
 // ---- optional auto-intercept of normal browser downloads ----
+function parseContentDispositionFilename(cd) {
+  if (!cd) return null;
+  const star = cd.match(/filename\*\s*=\s*(?:UTF-8''|utf-8'')?([^;\r\n]+)/i);
+  if (star && star[1]) {
+    try {
+      return basename(decodeURIComponent(star[1].trim().replace(/^["']|["']$/g, "")));
+    } catch (_e) {}
+  }
+  const plain = cd.match(/filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\r\n]+)/i);
+  if (plain) {
+    return basename((plain[1] || plain[2] || "").trim().replace(/^["']|["']$/g, ""));
+  }
+  return null;
+}
+
+function cancelAndEraseDownload(id) {
+  try {
+    const cancelRes = api.downloads.cancel(id);
+    if (cancelRes && typeof cancelRes.then === "function") {
+      cancelRes
+        .catch(() => {})
+        .finally(() => {
+          try {
+            const eraseRes = api.downloads.erase({ id });
+            if (eraseRes && typeof eraseRes.catch === "function") eraseRes.catch(() => {});
+          } catch (_e) {}
+        });
+    } else {
+      try {
+        api.downloads.erase({ id });
+      } catch (_e) {}
+    }
+  } catch (_e) {
+    try {
+      api.downloads.erase({ id });
+    } catch (_e2) {}
+  }
+}
+
+function handoffInterceptedDownload(url, referrer, filename) {
+  const isTorrent = /\.torrent(\?|$)/i.test(url);
+  const format = isTorrent ? "torrent" : "direct";
+  sendToApp(url, referrer || null, filename || null, format).catch((e) => {
+    notify(
+      "OpenDownloader",
+      `Could not reach the desktop app. Start OpenDownloader and retry. (${e.message || e})`
+    );
+  });
+}
+
+// Firefox MV3 supports blocking webRequest: cancel `Content-Disposition: attachment`
+// navigations BEFORE Firefox spawns its native download popup or Save As dialog.
 try {
-  api.downloads.onCreated.addListener(async (item) => {
-    const cfg = await getCfg();
-    if (!cfg.autoIntercept) return;
-    await syncAppIgnoredSites(false);
+  if (IS_FIREFOX && api.webRequest && api.webRequest.onHeadersReceived) {
+    api.webRequest.onHeadersReceived.addListener(
+      (details) => {
+        if (!cfgLoaded || !cachedCfg.autoIntercept || !appOnline) return;
+        if (details.statusCode && (details.statusCode < 200 || details.statusCode >= 300)) return;
+        const cd = getHeader(details.responseHeaders, "content-disposition");
+        if (!/^\s*attachment\b/i.test(cd)) return;
+        const url = details.url;
+        if (!url || !/^https?:/i.test(url)) return;
+        if (url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")) return;
+        const ref = reqReferers.get(details.requestId) || details.originUrl || details.documentUrl || null;
+        if (matchIgnoredUrl(url) || (ref && matchIgnoredUrl(ref))) return;
+        const filename = parseContentDispositionFilename(cd);
+        handoffInterceptedDownload(url, ref, filename);
+        return { cancel: true };
+      },
+      { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame"] },
+      ["blocking", "responseHeaders"]
+    );
+  }
+} catch (_e) { /* webRequestBlocking unavailable (Chrome/Edge MV3) */ }
+
+try {
+  api.downloads.onCreated.addListener((item) => {
     const url = item.finalUrl || item.url;
     if (!url || !/^https?:/i.test(url)) return; // don't hijack blob:/data:/file:
-    if (matchIgnoredUrl(url) || (item.referrer && matchIgnoredUrl(item.referrer))) return;
-    try { api.downloads.cancel(item.id); } catch (_e) {}
-    try { api.downloads.erase({ id: item.id }); } catch (_e) {}
-    sendToApp(url, item.referrer || null, basename(item.filename), "direct").catch(() => {});
+    if (url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")) return;
+
+    // Fast synchronous path: cancel BEFORE the browser has time to show a Save As
+    // dialog or download popup window. Never block on network fetches here.
+    if (cfgLoaded) {
+      if (!cachedCfg.autoIntercept) return;
+      if (matchIgnoredUrl(url) || (item.referrer && matchIgnoredUrl(item.referrer))) {
+        return;
+      }
+      setBrowserDownloadUiEnabled(false);
+      cancelAndEraseDownload(item.id);
+      handoffInterceptedDownload(url, item.referrer || null, basename(item.filename));
+      syncAppIgnoredSites(false).catch(() => {});
+      return;
+    }
+
+    // Cold service-worker wake fallback: read local storage only (no network fetch before cancel).
+    (async () => {
+      const cfg = await getCfg();
+      applyDownloadUiPolicy(cfg);
+      if (!cfg.autoIntercept) return;
+      if (matchIgnoredUrl(url) || (item.referrer && matchIgnoredUrl(item.referrer))) return;
+      cancelAndEraseDownload(item.id);
+      handoffInterceptedDownload(url, item.referrer || null, basename(item.filename));
+      syncAppIgnoredSites(false).catch(() => {});
+    })();
   });
 } catch (_e) { /* downloads API unavailable */ }

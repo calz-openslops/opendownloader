@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "OpenDownloader",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Send download links and detected web media streams from your browser directly to the OpenDownloader desktop app.",
   "permissions": [
     "contextMenus",
     "storage",
     "notifications",
     "downloads",
+    "downloads.ui",
     "cookies",
     "tabs",
     "webRequest"

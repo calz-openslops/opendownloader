@@ -282,4 +282,199 @@ async fn retry_recovers_from_transient_503() {
     assert_eq!(got, want, "content must match after retry");
 }
 
-// quick debug appended test
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn completed_downloads_persist_across_engine_restart() {
+    let src_dir = tmpdir("persist-src");
+    let out_dir = tmpdir("persist-out");
+    let cfg_dir = tmpdir("persist-cfg");
+    let src = make_source(&src_dir, "done.bin", 512 * 1024 + 33);
+    let port = spawn_server(src.clone(), true);
+
+    let engine = Engine::new(tokio::runtime::Handle::current(), cfg_dir.clone());
+    let id = engine.add(AddOptions {
+        url: format!("http://127.0.0.1:{port}/done.bin"),
+        filename: Some("done.bin".into()),
+        dest_dir: Some(out_dir.clone()),
+        connections: Some(4),
+        ..Default::default()
+    });
+
+    assert_eq!(wait_done(&engine, id).await, Status::Completed);
+    engine.shutdown();
+    drop(engine);
+
+    // Boot a brand-new Engine using the same config_dir (simulating reboot)
+    let engine2 = Engine::new(tokio::runtime::Handle::current(), cfg_dir.clone());
+    let list = engine2.list();
+    assert_eq!(list.len(), 1, "completed download should be restored after reboot");
+    assert_eq!(list[0].id, id);
+    assert_eq!(list[0].status, Status::Completed);
+    assert_eq!(list[0].filename, "done.bin");
+    assert_eq!(list[0].downloaded, (512 * 1024 + 33) as u64);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn interrupted_download_auto_resumes_without_corruption_after_reboot() {
+    use opendownloader::engine::{DownloadSnapshot, MediaFormat};
+    use opendownloader::state::{self, Chunk, DownloadState};
+
+    let src_dir = tmpdir("crash-src");
+    let out_dir = tmpdir("crash-out");
+    let cfg_dir = tmpdir("crash-cfg");
+    let total = (3 * 1024 * 1024 + 777) as usize;
+    let src = make_source(&src_dir, "interrupted.bin", total);
+    let src_bytes = std::fs::read(&src).unwrap();
+    let port = spawn_server(src.clone(), true);
+
+    let url = format!("http://127.0.0.1:{port}/interrupted.bin");
+    let dest_path = out_dir.join("interrupted.bin");
+    let part_path = out_dir.join("interrupted.bin.part");
+
+    // Simulate sudden power loss mid-download:
+    // - Write the first 1 MiB of valid data to `.part`
+    // - Persist `.odlstate` claiming `next_offset = 2 MiB` (simulating unflushed tail loss!)
+    // - Persist `downloads.json` with `Status::Downloading`
+    let disk_prefix = 1024 * 1024usize;
+    std::fs::write(&part_path, &src_bytes[..disk_prefix]).unwrap();
+
+    let odl_state = DownloadState {
+        url: url.clone(),
+        final_url: Some(url.clone()),
+        filename: "interrupted.bin".into(),
+        dest_path: dest_path.to_string_lossy().to_string(),
+        part_path: part_path.to_string_lossy().to_string(),
+        total_size: Some(total as u64),
+        accept_ranges: true,
+        etag: Some("\"test-etag\"".into()),
+        last_modified: None,
+        mode: "chunked".into(),
+        chunks: vec![Chunk {
+            start: 512 * 1024,
+            end: 1536 * 1024 - 1,
+            done: 128 * 1024,
+        }],
+        next_offset: 2 * 1024 * 1024,
+        single_done: 0,
+        retries_total: 0,
+        sha256: None,
+    };
+    state::save(&odl_state).unwrap();
+
+    let persisted = vec![DownloadSnapshot {
+        id: 7,
+        url: url.clone(),
+        final_url: Some(url),
+        filename: "interrupted.bin".into(),
+        forced_name: Some("interrupted.bin".into()),
+        dest_dir: out_dir.clone(),
+        dest_path: dest_path.to_string_lossy().to_string(),
+        total_size: Some(total as u64),
+        downloaded: 640 * 1024,
+        speed_bps: 12345.0,
+        status: Status::Downloading,
+        error: None,
+        connections: 4,
+        retries_total: 0,
+        added_unix: 1,
+        finished_unix: None,
+        referrer: None,
+        cookies: None,
+        headers: Vec::new(),
+        sha256: None,
+        format: MediaFormat::Direct,
+    }];
+    state::write_atomic(
+        &cfg_dir.join("downloads.json"),
+        &serde_json::to_vec_pretty(&persisted).unwrap(),
+    )
+    .unwrap();
+
+    // Boot Engine after simulated power loss: it should restore id 7 and auto-resume it!
+    let engine = Engine::new(tokio::runtime::Handle::current(), cfg_dir.clone());
+    assert_eq!(wait_done(&engine, 7).await, Status::Completed);
+
+    let got = std::fs::read(&dest_path).unwrap();
+    assert_eq!(got.len(), src_bytes.len(), "resumed file length mismatch");
+    assert_eq!(got, src_bytes, "resumed file corrupted after simulated power loss");
+    assert!(!part_path.exists());
+    assert!(!state::state_path_for(&part_path).exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn paused_download_stays_paused_after_restart_and_resumes_cleanly() {
+    use opendownloader::engine::{DownloadSnapshot, MediaFormat};
+    use opendownloader::state::{self, DownloadState};
+
+    let src_dir = tmpdir("pause-src");
+    let out_dir = tmpdir("pause-out");
+    let cfg_dir = tmpdir("pause-cfg");
+    let total = (1024 * 1024 + 555) as usize;
+    let src = make_source(&src_dir, "paused.bin", total);
+    let src_bytes = std::fs::read(&src).unwrap();
+    let port = spawn_server(src.clone(), true);
+
+    let url = format!("http://127.0.0.1:{port}/paused.bin");
+    let dest_path = out_dir.join("paused.bin");
+    let part_path = out_dir.join("paused.bin.part");
+
+    let half = 512 * 1024usize;
+    std::fs::write(&part_path, &src_bytes[..half]).unwrap();
+    let odl_state = DownloadState {
+        url: url.clone(),
+        final_url: Some(url.clone()),
+        filename: "paused.bin".into(),
+        dest_path: dest_path.to_string_lossy().to_string(),
+        part_path: part_path.to_string_lossy().to_string(),
+        total_size: Some(total as u64),
+        accept_ranges: true,
+        etag: Some("\"test-etag\"".into()),
+        last_modified: None,
+        mode: "chunked".into(),
+        chunks: Vec::new(),
+        next_offset: half as u64,
+        single_done: 0,
+        retries_total: 0,
+        sha256: None,
+    };
+    state::save(&odl_state).unwrap();
+
+    let persisted = vec![DownloadSnapshot {
+        id: 3,
+        url: url.clone(),
+        final_url: Some(url),
+        filename: "paused.bin".into(),
+        forced_name: Some("paused.bin".into()),
+        dest_dir: out_dir.clone(),
+        dest_path: dest_path.to_string_lossy().to_string(),
+        total_size: Some(total as u64),
+        downloaded: half as u64,
+        speed_bps: 0.0,
+        status: Status::Paused,
+        error: None,
+        connections: 4,
+        retries_total: 0,
+        added_unix: 1,
+        finished_unix: None,
+        referrer: None,
+        cookies: None,
+        headers: Vec::new(),
+        sha256: None,
+        format: MediaFormat::Direct,
+    }];
+    state::write_atomic(
+        &cfg_dir.join("downloads.json"),
+        &serde_json::to_vec_pretty(&persisted).unwrap(),
+    )
+    .unwrap();
+
+    let engine = Engine::new(tokio::runtime::Handle::current(), cfg_dir.clone());
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let snap = engine.list().into_iter().find(|d| d.id == 3).unwrap();
+    assert_eq!(snap.status, Status::Paused, "explicitly paused download must remain paused");
+    assert_eq!(snap.downloaded, half as u64);
+
+    // Now user clicks Resume
+    engine.resume(3);
+    assert_eq!(wait_done(&engine, 3).await, Status::Completed);
+    assert_eq!(std::fs::read(&dest_path).unwrap(), src_bytes);
+}

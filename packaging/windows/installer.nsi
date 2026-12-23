@@ -2,7 +2,7 @@
 ; Build with: makensis /DVERSION=1.0.3 packaging/windows/installer.nsi
 
 !ifndef VERSION
-  !define VERSION "1.0.4"
+  !define VERSION "1.0.5"
 !endif
 
 !define APP_NAME "OpenDownloader"
@@ -68,6 +68,16 @@ FunctionEnd
 Section "OpenDownloader" SecMain
   SectionIn RO
   SetOutPath "$INSTDIR"
+
+  ; Give a running OpenDownloader instance a moment to finish closing cleanly
+  ; (e.g. during an in-app update), then terminate any lingering process so files
+  ; are not locked while overwriting `opendownloader.exe` and bundled binaries.
+  nsExec::Exec 'taskkill /IM "${APP_EXE}"'
+  Pop $0
+  Sleep 600
+  nsExec::Exec 'taskkill /F /IM "${APP_EXE}"'
+  Pop $0
+  Sleep 300
 
   File "..\..\target\release\${APP_EXE}"
   File "..\..\icons\opendownloader.ico"

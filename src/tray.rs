@@ -41,6 +41,13 @@ fn wake() {
     }
 }
 
+/// Request an immediate egui repaint from any background thread.
+pub fn wake_ui() {
+    if let Some(ctx) = UI_CTX.get() {
+        ctx.request_repaint();
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod win32 {
     pub const SW_SHOWNOACTIVATE: i32 = 4;

@@ -1,9 +1,9 @@
 # OpenDownloader Browser Extension — Store Submission Guide
 
 Ready-to-use walkthrough, copy, and permission justifications for submitting **OpenDownloader** to:
-- **Chrome Web Store** (`opendownloader-extension-1.0.4-chrome.zip`)
-- **Microsoft Edge Add-ons** (`opendownloader-extension-1.0.4-chrome.zip`)
-- **Firefox Add-ons (AMO)** (`opendownloader-extension-1.0.4-firefox.zip`)
+- **Chrome Web Store** (`opendownloader-extension-1.0.5-chrome.zip`)
+- **Microsoft Edge Add-ons** (`opendownloader-extension-1.0.5-chrome.zip`)
+- **Firefox Add-ons (AMO)** (`opendownloader-extension-1.0.5-firefox.zip`)
 
 ---
 
@@ -39,7 +39,7 @@ https://github.com/calz-openslops/opendownloader/releases
 
 Open **https://chrome.google.com/webstore/devconsole** → **+ New Item**:
 
-1. **Package tab:** Upload `opendownloader-extension-1.0.4-chrome.zip`.
+1. **Package tab:** Upload `opendownloader-extension-1.0.5-chrome.zip`.
 2. **Store listing tab:**
    - **Title & Summary / Description:** Copy from Section 1 above.
    - **Category:** `Productivity` · **Language:** `English`.
@@ -55,8 +55,8 @@ Open **https://chrome.google.com/webstore/devconsole** → **+ New Item**:
      `Hand off download links and detected web media streams from the browser to the user's local OpenDownloader desktop application.`
    - **Permission justifications** *(you will be prompted for every permission below because `webRequest`, `cookies`, `downloads`, and `<all_urls>` trigger manual review)*:
      - **`cookies`:** `Optional (user-toggleable). Used only when the user initiates a download to read cookies for that URL/page and forward them solely to the user's local OpenDownloader desktop app on http://127.0.0.1 so authenticated downloads succeed. Cookies are never sent to any external server.`
-     - **`downloads`:** `Used only when the user explicitly enables "Intercept normal browser downloads" in extension options (off by default) to cancel the browser's built-in download and send the URL to the local OpenDownloader desktop app.`
-     - **`webRequest`:** `Used passively (read-only, non-blocking) to inspect media response headers such as Content-Type and Content-Length for streaming manifests, video, and audio files per tab so the popup can display downloadable media items.`
+     - **`downloads` & `downloads.ui`:** `Used only when the user explicitly enables "Intercept normal browser downloads" in extension options (off by default) to hide the browser's default download popup, cancel the browser's built-in download, and send the URL to the local OpenDownloader desktop app.`
+     - **`webRequest` (and `webRequestBlocking` on Firefox):** `Used passively (read-only, non-blocking) on Chrome/Edge to inspect media response headers such as Content-Type and Content-Length for streaming manifests, video, and audio files per tab so the popup can display downloadable media items. On Firefox, webRequestBlocking is also used when auto-intercept is enabled to cancel attachment download responses before the native download dialog opens.`
      - **`tabs`:** `Used to read the active tab's URL and title when the user opens the popup or sends the current video page to OpenDownloader, and to clear/update per-tab detected media badges.`
      - **`contextMenus`:** `Adds "Download with OpenDownloader" and "Download video/audio from this page" items to the browser right-click menu.`
      - **`storage`:** `Stores local extension settings (bridge port, optional shared token, Light/Night theme, and user toggles) locally in browser storage.`
@@ -76,7 +76,7 @@ Open **https://chrome.google.com/webstore/devconsole** → **+ New Item**:
 
 Open **https://addons.mozilla.org/developers/addon/submit/upload-listed**:
 
-1. Choose **On this site** (Listed) and upload `opendownloader-extension-1.0.4-firefox.zip`.
+1. Choose **On this site** (Listed) and upload `opendownloader-extension-1.0.5-firefox.zip`.
 2. **Source code question:** Select **No** (the extension is plain un-minified JavaScript/HTML/CSS with no bundler or transpiler).
 3. **Listing details:**
    - **Name / Summary / Description:** Copy from Section 1.
@@ -93,7 +93,7 @@ Open **https://addons.mozilla.org/developers/addon/submit/upload-listed**:
 
 Open **https://partner.microsoft.com/dashboard/microsoftedge/overview** → **Create new extension**:
 
-1. Upload the exact same **`opendownloader-extension-1.0.4-chrome.zip`**.
+1. Upload the exact same **`opendownloader-extension-1.0.5-chrome.zip`**.
 2. **Properties:** Category `Productivity`, Website `https://github.com/calz-openslops/opendownloader`, Privacy Policy `https://github.com/calz-openslops/opendownloader/blob/master/PRIVACY.md`.
 3. **Store listings (English):** Copy Title, Short Description, Detailed Description, and upload `icon-128.png` + `screenshot-extension-1280x800.png` + `screenshot-desktop-1280x800.png` + `promo-440x280.png`.
 4. **Notes for certification:** Paste the permission justifications + desktop companion note from Section 2, then **Publish**.

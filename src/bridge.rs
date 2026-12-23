@@ -1,29 +1,61 @@
 use crate::engine::{AddOptions, Engine};
 use serde_json::Value;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 /// Default port for the browser-extension bridge.
 pub const DEFAULT_PORT: u16 = 7377;
 
+/// Handle to the running localhost bridge thread. Call [`BridgeHandle::stop`] on
+/// shutdown/restart so the bound port is released immediately before the new
+/// instance connects.
+#[derive(Clone)]
+pub struct BridgeHandle {
+    stopping: Arc<AtomicBool>,
+    server: Arc<Mutex<Option<Arc<Server>>>>,
+}
+
+impl BridgeHandle {
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        if let Some(srv) = self.server.lock().unwrap().take() {
+            srv.unblock();
+        }
+    }
+}
+
 /// Start the localhost bridge on a background thread. Binds `127.0.0.1` only.
 /// Tries `port`, then a few subsequent ports if busy. Writes `bridge.json` describing
 /// the chosen port + token into `config_dir`.
-pub fn spawn(engine: Engine, port: u16, token: Option<String>, config_dir: PathBuf) {
+pub fn spawn(engine: Engine, port: u16, token: Option<String>, config_dir: PathBuf) -> BridgeHandle {
     let engine = engine.clone();
+    let handle = BridgeHandle {
+        stopping: Arc::new(AtomicBool::new(false)),
+        server: Arc::new(Mutex::new(None)),
+    };
+    let handle_bg = handle.clone();
     // Plain OS thread (NOT tokio spawn_blocking): `serve` blocks forever on
     // `incoming_requests()` and must not be tracked by tokio's runtime shutdown.
     // `engine.add` uses the engine's own stored tokio Handle.
-    std::thread::spawn(move || serve(engine, port, token, config_dir));
+    std::thread::spawn(move || serve(engine, port, token, config_dir, handle_bg));
+    handle
 }
 
-fn serve(engine: Engine, base_port: u16, token: Option<String>, config_dir: PathBuf) {
+fn serve(
+    engine: Engine,
+    base_port: u16,
+    token: Option<String>,
+    config_dir: PathBuf,
+    handle: BridgeHandle,
+) {
     let mut server = None;
     let mut chosen_port = base_port;
     for p in base_port..base_port.saturating_add(8) {
         match Server::http(("127.0.0.1", p)) {
             Ok(s) => {
-                server = Some(s);
+                server = Some(Arc::new(s));
                 chosen_port = p;
                 break;
             }
@@ -37,6 +69,10 @@ fn serve(engine: Engine, base_port: u16, token: Option<String>, config_dir: Path
             return;
         }
     };
+    if handle.stopping.load(Ordering::SeqCst) {
+        return;
+    }
+    *handle.server.lock().unwrap() = Some(server.clone());
     // report the actual bound port (covers base_port == 0 and port-in-use fallback)
     if let Some(ip) = server.server_addr().to_ip() {
         chosen_port = ip.port();
@@ -55,8 +91,12 @@ fn serve(engine: Engine, base_port: u16, token: Option<String>, config_dir: Path
     }
 
     for request in server.incoming_requests() {
+        if handle.stopping.load(Ordering::SeqCst) {
+            break;
+        }
         handle_request(request, &engine, token.as_deref());
     }
+    let _ = handle.server.lock().unwrap().take();
 }
 
 fn handle_request(mut req: Request, engine: &Engine, token: Option<&str>) {

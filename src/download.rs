@@ -8,7 +8,7 @@ use reqwest::StatusCode;
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,7 @@ const MIN_CHUNK: u64 = 256 * 1024; // 256 KiB minimum chunk
 const MAX_CHUNK: u64 = 16 * 1024 * 1024; // 16 MiB max chunk so huge files grow sequentially
 const MAX_WINDOW: u64 = 256 * 1024 * 1024; // cap active write-ahead window to 256 MiB
 const WRITE_BUF_SIZE: usize = 256 * 1024; // 256 KiB RAM write buffer per worker
-const CHECKPOINT_INTERVAL_SECS: u64 = 3; // persist .odlstate at most once every 3s
+const CHECKPOINT_INTERVAL_SECS: u64 = 5; // sync_data(.part) + durable .odlstate at most once every 5s
 
 /// Shared, clonable download context. All fields are owned or `Arc`.
 #[derive(Clone)]
@@ -40,6 +40,7 @@ struct Ctx {
     sha256_expected: Option<String>,
     connections: usize,
     last_checkpoint: Arc<AtomicU64>,
+    checkpoint_in_flight: Arc<AtomicBool>,
 }
 
 /// Run a single download to completion (or pause/cancel/failure). Never panics on network errors.
@@ -70,7 +71,7 @@ pub(crate) async fn execute(inner: Arc<Inner>, id: u64) {
     }
 
     // ---- resume from an existing sidecar if present ----
-    let resume_state = find_resume_state(&download_dir, &url);
+    let resume_state = find_resume_state_for(&snap, &download_dir, &url);
 
     let forced_name = snap.forced_name.clone().filter(|s| !s.trim().is_empty());
     let filename = forced_name
@@ -150,6 +151,7 @@ pub(crate) async fn execute(inner: Arc<Inner>, id: u64) {
 
     crate::engine::update(&inner, id, |d| {
         d.filename = final_filename.clone();
+        d.final_url = Some(probe.final_url.to_string());
         d.total_size = probe.total_size;
         d.dest_path = dest_path.to_string_lossy().to_string();
         d.status = crate::engine::Status::Downloading;
@@ -175,6 +177,7 @@ pub(crate) async fn execute(inner: Arc<Inner>, id: u64) {
         sha256_expected: snap.sha256.clone(),
         connections,
         last_checkpoint: Arc::new(AtomicU64::new(0)),
+        checkpoint_in_flight: Arc::new(AtomicBool::new(false)),
     };
 
     // choose mode
@@ -188,12 +191,12 @@ pub(crate) async fn execute(inner: Arc<Inner>, id: u64) {
                 let _ = std::fs::remove_file(&ctx.part_path);
                 let _ = std::fs::remove_file(&ctx.state_path);
                 crate::engine::update(&inner, id, |d| d.downloaded = 0);
-                run_single(&ctx, false).await
+                run_single(&ctx, None, false).await
             }
             Err(e) => Err(e),
         }
     } else {
-        run_single(&ctx, true).await
+        run_single(&ctx, resume_state.as_ref(), true).await
     };
 
     match result {
@@ -304,7 +307,12 @@ struct ChunkScheduler {
 }
 
 impl ChunkScheduler {
-    fn new(total: u64, connections: usize, resume: Option<&DownloadState>) -> Self {
+    fn new(
+        total: u64,
+        connections: usize,
+        resume: Option<&DownloadState>,
+        actual_part_len: u64,
+    ) -> Self {
         let conns = connections.max(1) as u64;
         let max_chunk = (MAX_WINDOW / conns).clamp(4 * 1024 * 1024, MAX_CHUNK);
         let chunk_size = if total == 0 {
@@ -325,11 +333,29 @@ impl ChunkScheduler {
                     // Legacy `.odlstate` format where `chunks` covered the entire file.
                     next_offset = total;
                 }
+                // Crash-recovery guard: if `.part` on disk is shorter than `next_offset`
+                // (e.g. abrupt power loss dropped unflushed tail writes), pull `next_offset`
+                // back to `actual_part_len` and clamp active chunks so every byte beyond
+                // `actual_part_len` is cleanly re-downloaded with zero gaps or zero-filled holes.
+                if actual_part_len < next_offset {
+                    next_offset = actual_part_len;
+                }
                 for c in &st.chunks {
-                    if !c.complete() && c.start <= c.end && c.end < total {
+                    if c.start > c.end || c.end >= total || c.start >= next_offset {
+                        continue;
+                    }
+                    let clamped_end = c.end.min(next_offset.saturating_sub(1));
+                    let new_len = clamped_end - c.start + 1;
+                    let clamped_done = c.done.min(new_len);
+                    let chunk = Chunk {
+                        start: c.start,
+                        end: clamped_end,
+                        done: clamped_done,
+                    };
+                    if !chunk.complete() {
                         active.push(ActiveChunk {
                             id: next_chunk_id,
-                            chunk: c.clone(),
+                            chunk,
                             in_flight: false,
                         });
                         next_chunk_id += 1;
@@ -447,7 +473,13 @@ async fn run_chunked(ctx: &Ctx, resume: Option<&DownloadState>) -> Result<(), Do
     .map_err(|e| DownloadError::Io(e.to_string()))?
     .map_err(|e| DownloadError::Io(e.to_string()))?;
 
-    let scheduler = Arc::new(Mutex::new(ChunkScheduler::new(total, connections, resume)));
+    let actual_part_len = file_len(&ctx.part_path);
+    let scheduler = Arc::new(Mutex::new(ChunkScheduler::new(
+        total,
+        connections,
+        resume,
+        actual_part_len,
+    )));
     let initial_done = scheduler.lock().unwrap().total_downloaded();
     let downloaded = Arc::new(AtomicU64::new(initial_done));
     let retries = Arc::new(AtomicU64::new(resume.map(|s| s.retries_total).unwrap_or(0)));
@@ -773,15 +805,28 @@ fn parse_content_range_start(cr: &str) -> Option<u64> {
 
 // ---------------------------------------------------------------- single stream
 
-async fn run_single(ctx: &Ctx, allow_resume: bool) -> Result<(), DownloadError> {
+async fn run_single(
+    ctx: &Ctx,
+    resume: Option<&DownloadState>,
+    allow_resume: bool,
+) -> Result<(), DownloadError> {
     let mut attempt = 0u32;
-    let mut retries_total = 0u64;
+    let mut retries_total = resume.map(|s| s.retries_total).unwrap_or(0);
+    let mut resume_cap = resume
+        .filter(|s| s.mode == "single" && s.single_done > 0)
+        .map(|s| s.single_done);
     loop {
         check_control(&ctx.control)?;
         attempt += 1;
 
         let have = if ctx.accept_ranges && allow_resume {
-            file_len(&ctx.part_path)
+            let disk_len = file_len(&ctx.part_path);
+            match resume_cap.take() {
+                // On first attempt after crash/restart, never trust unflushed bytes past
+                // the last `sync_data()`-backed `.odlstate` checkpoint.
+                Some(durable_done) => disk_len.min(durable_done),
+                None => disk_len,
+            }
         } else {
             0
         };
@@ -989,26 +1034,54 @@ async fn persist_scheduler(
 ) {
     let (next_offset, chunks) = scheduler.lock().unwrap().snapshot_state();
     let st = build_state(ctx, "chunked", chunks, next_offset, retries_total, 0);
-    let _ = tokio::task::spawn_blocking(move || {
-        if durable {
+    let part_path = ctx.part_path.clone();
+
+    if durable {
+        let _ = tokio::task::spawn_blocking(move || {
+            // Sync `.part` data BEFORE updating `.odlstate` so a sudden power loss
+            // never leaves `.odlstate` claiming bytes that were not flushed to disk.
+            let _ = state::sync_file_data(&part_path);
             let _ = state::save(&st);
-        } else {
-            let _ = state::save_checkpoint(&st);
-        }
-    })
-    .await;
+        })
+        .await;
+    } else if ctx
+        .checkpoint_in_flight
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::Relaxed)
+        .is_ok()
+    {
+        let flag = ctx.checkpoint_in_flight.clone();
+        tokio::task::spawn_blocking(move || {
+            if state::sync_file_data(&part_path).is_ok() {
+                let _ = state::save_checkpoint(&st);
+            }
+            flag.store(false, Ordering::SeqCst);
+        });
+    }
 }
 
 async fn persist_single(ctx: &Ctx, retries_total: u64, single_done: u64, durable: bool) {
     let st = build_state(ctx, "single", Vec::new(), 0, retries_total, single_done);
-    let _ = tokio::task::spawn_blocking(move || {
-        if durable {
+    let part_path = ctx.part_path.clone();
+
+    if durable {
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = state::sync_file_data(&part_path);
             let _ = state::save(&st);
-        } else {
-            let _ = state::save_checkpoint(&st);
-        }
-    })
-    .await;
+        })
+        .await;
+    } else if ctx
+        .checkpoint_in_flight
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::Relaxed)
+        .is_ok()
+    {
+        let flag = ctx.checkpoint_in_flight.clone();
+        tokio::task::spawn_blocking(move || {
+            if state::sync_file_data(&part_path).is_ok() {
+                let _ = state::save_checkpoint(&st);
+            }
+            flag.store(false, Ordering::SeqCst);
+        });
+    }
 }
 
 fn build_state(
@@ -1122,6 +1195,24 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
+/// Look for an existing `.odlstate` sidecar matching `snap.dest_path` first, then by URL in `dir`.
+fn find_resume_state_for(
+    snap: &crate::engine::DownloadSnapshot,
+    dir: &Path,
+    url: &str,
+) -> Option<DownloadState> {
+    if !snap.dest_path.is_empty() {
+        let part = part_with_suffix(Path::new(&snap.dest_path));
+        let st_path = state::state_path_for(&part);
+        if let Some(st) = state::load(&st_path) {
+            if Path::new(&st.part_path).exists() {
+                return Some(st);
+            }
+        }
+    }
+    find_resume_state(dir, url)
+}
+
 /// Look for an existing `.odlstate` sidecar for this URL in `dir`.
 fn find_resume_state(dir: &Path, url: &str) -> Option<DownloadState> {
     let rd = std::fs::read_dir(dir).ok()?;
@@ -1148,7 +1239,7 @@ mod tests {
     #[test]
     fn huge_200gb_file_keeps_initial_write_window_bounded() {
         let total_200gb = 200u64 * 1024 * 1024 * 1024;
-        let mut sched = ChunkScheduler::new(total_200gb, 16, None);
+        let mut sched = ChunkScheduler::new(total_200gb, 16, None, 0);
         let mut max_end = 0u64;
         let mut popped = Vec::new();
         for _ in 0..16 {
@@ -1189,9 +1280,60 @@ mod tests {
             sha256: None,
         };
 
-        let resumed = ChunkScheduler::new(total_200gb, 16, Some(&st));
+        let resumed = ChunkScheduler::new(total_200gb, 16, Some(&st), next_off);
         assert_eq!(resumed.total_downloaded(), expected_done);
         assert!(!resumed.is_all_done());
+    }
+
+    #[test]
+    fn scheduler_recovers_truncated_part_file_without_holes() {
+        let total = 4u64 * 1024 * 1024;
+        let st = DownloadState {
+            url: "https://example.com/crash.bin".into(),
+            final_url: None,
+            filename: "crash.bin".into(),
+            dest_path: "/tmp/crash.bin".into(),
+            part_path: "/tmp/crash.bin.part".into(),
+            total_size: Some(total),
+            accept_ranges: true,
+            etag: None,
+            last_modified: None,
+            mode: "chunked".into(),
+            chunks: vec![
+                // Chunk starting at 512 KiB with 128 KiB written, extending to 1.5 MiB
+                Chunk {
+                    start: 512 * 1024,
+                    end: 1536 * 1024 - 1,
+                    done: 128 * 1024,
+                },
+                // Chunk starting at 2 MiB (beyond truncated length of 1 MiB)
+                Chunk {
+                    start: 2 * 1024 * 1024,
+                    end: 3 * 1024 * 1024 - 1,
+                    done: 256 * 1024,
+                },
+            ],
+            next_offset: 3 * 1024 * 1024,
+            single_done: 0,
+            retries_total: 0,
+            sha256: None,
+        };
+        // Simulate abrupt power loss leaving `.part` truncated at 1 MiB
+        let mut sched = ChunkScheduler::new(total, 4, Some(&st), 1024 * 1024);
+        // Only [0..512KiB) + 128KiB of chunk 0 = 640 KiB is validly on disk
+        assert_eq!(sched.total_downloaded(), 640 * 1024);
+
+        // Drain all remaining chunks and verify every byte from 640KiB..total is covered
+        let mut covered = 640 * 1024;
+        while let Some((id, c)) = sched.pop_next() {
+            let rem = c.len() - c.done;
+            covered += rem;
+            sched.record_progress(id, rem);
+            sched.finish_chunk(id);
+        }
+        assert!(sched.is_all_done());
+        assert_eq!(covered, total);
+        assert_eq!(sched.total_downloaded(), total);
     }
 
     #[test]
@@ -1217,7 +1359,7 @@ mod tests {
             retries_total: 0,
             sha256: None,
         };
-        let mut sched = ChunkScheduler::new(total, 2, Some(&legacy));
+        let mut sched = ChunkScheduler::new(total, 2, Some(&legacy), total);
         assert_eq!(sched.total_downloaded(), 2 * 1024 * 1024 + 512 * 1024);
 
         let (id, c) = sched.pop_next().expect("remaining chunk");
