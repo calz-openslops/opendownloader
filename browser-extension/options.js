@@ -1,7 +1,7 @@
 "use strict";
 const api = globalThis.browser || globalThis.chrome;
 
-const DEFAULTS = { port: 7377, token: "", autoIntercept: false, forwardCookies: true, floatingButton: true, ignoredSites: [], theme: "dark" };
+const DEFAULTS = { port: 7377, token: "", autoIntercept: true, forwardCookies: true, floatingButton: true, ignoredSites: [], theme: "dark" };
 
 function applyTheme(mode) {
   const theme = mode === "light" ? "light" : "dark";

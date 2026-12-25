@@ -9,7 +9,7 @@ const api = globalThis.browser || globalThis.chrome;
 const DEFAULTS = {
   port: 7377,
   token: "",
-  autoIntercept: false,    // intercept normal browser downloads
+  autoIntercept: true,     // intercept normal browser downloads (on by default)
   forwardCookies: true,    // forward cookies for authenticated downloads
   floatingButton: true,    // show IDM-style floating download pill on videos
   ignoredSites: [],        // domains where extension skips sniffing & intercepting

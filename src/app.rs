@@ -7,6 +7,7 @@ use eframe::egui::{
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -838,6 +839,94 @@ struct FolderBrowser {
     target: FolderTarget,
 }
 
+enum NativeFolderOutcome {
+    Selected(PathBuf),
+    Canceled,
+    Fallback(PathBuf),
+}
+
+/// Open the operating system's native folder picker dialog asynchronously:
+/// - Windows: Win32 COM `IFileOpenDialog` (`FOS_PICKFOLDERS`) via `rfd`
+/// - Linux: XDG Desktop Portal (`org.freedesktop.portal.FileChooser`) via `rfd`
+///   (with `zenity`, `kdialog`, and built-in modal fallbacks if no portal is running).
+async fn pick_folder_native(start: PathBuf) -> NativeFolderOutcome {
+    let started = Instant::now();
+    let mut dlg = rfd::AsyncFileDialog::new().set_title("Choose download folder");
+    if start.is_dir() {
+        dlg = dlg.set_directory(&start);
+    }
+    if let Some(handle) = dlg.pick_folder().await {
+        return NativeFolderOutcome::Selected(handle.path().to_path_buf());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        // If `rfd` returned `None` almost immediately (< 80ms), `xdg-desktop-portal`
+        // (and rfd's internal zenity fallback) are unavailable; try `kdialog` then
+        // fall back to the built-in folder picker modal.
+        if started.elapsed() < Duration::from_millis(80) {
+            let start_bg = start.clone();
+            if let Ok(Some(outcome)) =
+                tokio::task::spawn_blocking(move || try_linux_cli_folder_picker(&start_bg)).await
+            {
+                return outcome;
+            }
+            return NativeFolderOutcome::Fallback(start);
+        }
+    }
+
+    let _ = started;
+    NativeFolderOutcome::Canceled
+}
+
+#[cfg(target_os = "linux")]
+fn try_linux_cli_folder_picker(start: &std::path::Path) -> Option<NativeFolderOutcome> {
+    let mut start_arg = start.to_string_lossy().to_string();
+    if !start_arg.ends_with('/') {
+        start_arg.push('/');
+    }
+
+    // Try `zenity` (GNOME/GTK desktops)
+    if let Ok(out) = std::process::Command::new("zenity")
+        .args([
+            "--file-selection",
+            "--directory",
+            "--title=Choose download folder",
+            &format!("--filename={start_arg}"),
+        ])
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                return Some(NativeFolderOutcome::Selected(PathBuf::from(s)));
+            }
+        }
+        return Some(NativeFolderOutcome::Canceled);
+    }
+
+    // Try `kdialog` (KDE Plasma desktops)
+    if let Ok(out) = std::process::Command::new("kdialog")
+        .args([
+            "--getexistingdirectory",
+            &start.to_string_lossy(),
+            "--title",
+            "Choose download folder",
+        ])
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                return Some(NativeFolderOutcome::Selected(PathBuf::from(s)));
+            }
+        }
+        return Some(NativeFolderOutcome::Canceled);
+    }
+
+    None
+}
+
 struct SubDir {
     name: String,
     path: PathBuf,
@@ -941,6 +1030,8 @@ pub struct App {
     add_popup: Option<AddPopup>,
     pending: Vec<AddOptions>,
     folder_browser: Option<FolderBrowser>,
+    folder_picker_pending: Arc<Mutex<Option<(FolderTarget, NativeFolderOutcome)>>>,
+    folder_picker_busy: Arc<AtomicBool>,
     quitting: bool,
     tray_available: bool,
     background_notified: bool,
@@ -989,6 +1080,8 @@ impl App {
             add_popup: None,
             pending: Vec::new(),
             folder_browser: None,
+            folder_picker_pending: Arc::new(Mutex::new(None)),
+            folder_picker_busy: Arc::new(AtomicBool::new(false)),
             quitting: false,
             tray_available,
             background_notified: false,
@@ -1102,13 +1195,44 @@ impl App {
     }
 
     fn open_folder_browser(&mut self, start: &str, target: FolderTarget) {
+        if self
+            .folder_picker_busy
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
         let p = PathBuf::from(start.trim());
         let current = if p.is_dir() {
             p
         } else {
-            dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
+            dirs::download_dir()
+                .or_else(dirs::home_dir)
+                .unwrap_or_else(|| PathBuf::from("/"))
         };
-        self.folder_browser = Some(FolderBrowser { current, target });
+        let pending = self.folder_picker_pending.clone();
+        let busy = self.folder_picker_busy.clone();
+        self.engine.runtime_handle().spawn(async move {
+            let outcome = pick_folder_native(current).await;
+            *pending.lock().unwrap() = Some((target, outcome));
+            busy.store(false, Ordering::SeqCst);
+            crate::tray::wake_ui();
+        });
+    }
+
+    fn apply_folder_selection(&mut self, target: FolderTarget, chosen: PathBuf) {
+        let path_str = chosen.to_string_lossy().to_string();
+        match target {
+            FolderTarget::Popup => {
+                if let Some(pop) = &mut self.add_popup {
+                    pop.dest_dir = path_str;
+                }
+            }
+            FolderTarget::Settings => {
+                self.download_dir_edit = path_str;
+                self.engine.set_download_dir(chosen);
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1249,8 +1373,13 @@ impl App {
                             .margin(Margin::symmetric(10.0, 8.0))
                             .font(TextStyle::Monospace),
                     );
+                    let picker_busy = self.folder_picker_busy.load(Ordering::Relaxed);
+                    let browse_lbl = if picker_busy { "Opening…" } else { "Browse" };
                     if ui
-                        .add_sized([browse_w, 34.0], button_ghost("Browse"))
+                        .add_enabled(
+                            !picker_busy,
+                            button_ghost(browse_lbl).min_size(Vec2::new(browse_w, 34.0)),
+                        )
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                     {
@@ -1764,8 +1893,13 @@ impl App {
                                     .margin(Margin::symmetric(9.0, 7.0))
                                     .font(TextStyle::Monospace),
                             );
+                            let picker_busy = self.folder_picker_busy.load(Ordering::Relaxed);
+                            let browse_lbl = if picker_busy { "Opening…" } else { "Browse" };
                             if ui
-                                .add_sized([browse_w, 32.0], button_ghost("Browse"))
+                                .add_enabled(
+                                    !picker_busy,
+                                    button_ghost(browse_lbl).min_size(Vec2::new(browse_w, 32.0)),
+                                )
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .clicked()
                             {
@@ -2395,6 +2529,37 @@ fn status_color(status: Status, p: &Palette) -> Color32 {
     }
 }
 
+fn is_finished_status(status: Status) -> bool {
+    matches!(status, Status::Completed | Status::Canceled)
+}
+
+/// Order downloads for display:
+/// 1. Active (`Downloading`, `Probing`, `Queued`) at the top (newest first)
+/// 2. `Paused` and `Failed` next (newest first)
+/// 3. Finished (`Completed`, `Canceled`) at the bottom (most recently finished first)
+pub fn sort_downloads_for_display(list: &mut [DownloadSnapshot]) {
+    fn tier(status: Status) -> u8 {
+        match status {
+            Status::Downloading | Status::Probing | Status::Queued => 0,
+            Status::Paused | Status::Failed => 1,
+            Status::Completed | Status::Canceled => 2,
+        }
+    }
+    list.sort_by(|a, b| {
+        let ta = tier(a.status);
+        let tb = tier(b.status);
+        ta.cmp(&tb).then_with(|| {
+            if ta == 2 {
+                let fa = a.finished_unix.unwrap_or(a.added_unix);
+                let fb = b.finished_unix.unwrap_or(b.added_unix);
+                fb.cmp(&fa).then_with(|| b.id.cmp(&a.id))
+            } else {
+                b.added_unix.cmp(&a.added_unix).then_with(|| b.id.cmp(&a.id))
+            }
+        })
+    });
+}
+
 fn draw_download(ui: &mut Ui, d: &DownloadSnapshot, speed: f64, engine: &Engine, p: &Palette) {
     let color = status_color(d.status, p);
     let total = d.total_size.unwrap_or(0);
@@ -2403,27 +2568,35 @@ fn draw_download(ui: &mut Ui, d: &DownloadSnapshot, speed: f64, engine: &Engine,
     } else {
         0.0
     };
+    let is_finished = is_finished_status(d.status);
     let card_border = if d.status.is_active() {
         tint(
             if p.is_dark { p.primary } else { p.secondary },
             if p.is_dark { 120 } else { 95 },
         )
+    } else if is_finished {
+        tint(p.line, if p.is_dark { 180 } else { 200 })
     } else {
         p.line
+    };
+    let card_margin = if is_finished {
+        Margin::symmetric(14.0, 10.0)
+    } else {
+        Margin::same(14.0)
     };
 
     egui::Frame::none()
         .fill(p.surface)
         .stroke(Stroke::new(1.0_f32, card_border))
         .rounding(Rounding::same(13.0))
-        .inner_margin(Margin::same(14.0))
+        .inner_margin(card_margin)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.spacing_mut().item_spacing.y = if is_finished { 6.0 } else { 8.0 };
 
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if total > 0 {
+                    if total > 0 && !is_finished {
                         let pct = format!("{:.0}%", frac * 100.0);
                         if d.status.is_active() {
                             gradient_label(ui, &pct, display(12.5), &p.speed_gradient());
@@ -2444,7 +2617,9 @@ fn draw_download(ui: &mut Ui, d: &DownloadSnapshot, speed: f64, engine: &Engine,
                 });
             });
 
-            progress_bar(ui, frac, d.status, p);
+            if !is_finished {
+                progress_bar(ui, frac, d.status, p);
+            }
 
             if let Some(err) = &d.error {
                 ui.add(
@@ -2522,19 +2697,30 @@ fn draw_download(ui: &mut Ui, d: &DownloadSnapshot, speed: f64, engine: &Engine,
 
                         let mut meta: Vec<String> = Vec::new();
                         match d.total_size {
+                            Some(t) if d.status == Status::Completed => {
+                                meta.push(fmt_size(t));
+                            }
                             Some(t) => {
                                 meta.push(format!("{} / {}", fmt_size(d.downloaded), fmt_size(t)))
                             }
                             None => meta.push(fmt_size(d.downloaded)),
                         }
+                        if d.status.is_active() && speed > 1.0 {
+                            if let Some(t) = d.total_size {
+                                if t > d.downloaded {
+                                    let eta_secs = ((t - d.downloaded) as f64 / speed).ceil() as u64;
+                                    meta.push(format!("{} left", fmt_eta(eta_secs)));
+                                }
+                            }
+                        }
                         if d.format.is_torrent() {
                             if d.status.is_active() {
                                 meta.push(format!("{} peers", d.connections));
                             }
-                        } else if d.connections > 1 {
+                        } else if !is_finished && d.connections > 1 {
                             meta.push(format!("{} conn", d.connections));
                         }
-                        if d.retries_total > 0 {
+                        if !is_finished && d.retries_total > 0 {
                             meta.push(format!("{} retries", d.retries_total));
                         }
                         ui.add(
@@ -2548,7 +2734,7 @@ fn draw_download(ui: &mut Ui, d: &DownloadSnapshot, speed: f64, engine: &Engine,
             });
         });
 
-    ui.add_space(10.0);
+    ui.add_space(if is_finished { 8.0 } else { 10.0 });
 }
 
 fn action_button(ui: &mut Ui, label: &str) -> Response {
@@ -2570,6 +2756,23 @@ impl eframe::App for App {
         let p = Palette::for_mode(self.theme_mode);
         apply_visuals(ctx, self.theme_mode);
         self.frames = self.frames.saturating_add(1);
+
+        // ---- native folder picker result (completed on background thread) ----
+        let picked = self.folder_picker_pending.lock().unwrap().take();
+        if let Some((target, outcome)) = picked {
+            match outcome {
+                NativeFolderOutcome::Selected(chosen) => {
+                    self.apply_folder_selection(target, chosen);
+                }
+                NativeFolderOutcome::Fallback(start) => {
+                    self.folder_browser = Some(FolderBrowser {
+                        current: start,
+                        target,
+                    });
+                }
+                NativeFolderOutcome::Canceled => {}
+            }
+        }
 
         // ---- quit request (tray menu / settings button) ----
         if self.engine.take_quit_request() {
@@ -2799,36 +3002,98 @@ impl eframe::App for App {
                     return;
                 }
 
-                let finished = list
+                let mut sorted = list.clone();
+                sort_downloads_for_display(&mut sorted);
+
+                let (ongoing, finished): (Vec<&DownloadSnapshot>, Vec<&DownloadSnapshot>) = sorted
                     .iter()
-                    .filter(|d| matches!(d.status, Status::Completed | Status::Canceled))
-                    .count();
-                ui.horizontal(|ui| {
-                    section_label(ui, "DOWNLOADS", &p);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if finished > 0
-                            && ui
-                                .add(button_quiet("Clear finished", &p))
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                        {
-                            self.engine.clear_finished();
-                        }
-                    });
-                });
-                ui.add_space(6.0);
+                    .partition(|d| !is_finished_status(d.status));
+                let active_count = ongoing.iter().filter(|d| d.status.is_active()).count();
+                let paused_count = ongoing.iter().filter(|d| d.status == Status::Paused).count();
 
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for d in &list {
-                            draw_download(
-                                ui,
-                                d,
-                                self.speeds.get(&d.id).copied().unwrap_or(0.0),
-                                &self.engine,
-                                &p,
-                            );
+                        if !ongoing.is_empty() {
+                            ui.horizontal(|ui| {
+                                section_label(
+                                    ui,
+                                    &format!("IN PROGRESS ({})", ongoing.len()),
+                                    &p,
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if active_count > 1
+                                        && ui
+                                            .add(button_quiet("Pause all", &p))
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                    {
+                                        for d in &ongoing {
+                                            if d.status.is_active() {
+                                                self.engine.pause(d.id);
+                                            }
+                                        }
+                                    }
+                                    if paused_count > 1
+                                        && ui
+                                            .add(button_quiet("Resume all", &p))
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                    {
+                                        for d in &ongoing {
+                                            if d.status == Status::Paused {
+                                                self.engine.resume(d.id);
+                                            }
+                                        }
+                                    }
+                                });
+                            });
+                            ui.add_space(6.0);
+
+                            for d in &ongoing {
+                                draw_download(
+                                    ui,
+                                    d,
+                                    self.speeds.get(&d.id).copied().unwrap_or(0.0),
+                                    &self.engine,
+                                    &p,
+                                );
+                            }
+                        }
+
+                        if !finished.is_empty() {
+                            if !ongoing.is_empty() {
+                                ui.add_space(6.0);
+                                ui.separator();
+                                ui.add_space(8.0);
+                            }
+                            ui.horizontal(|ui| {
+                                section_label(
+                                    ui,
+                                    &format!("FINISHED ({})", finished.len()),
+                                    &p,
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui
+                                        .add(button_quiet("Clear finished", &p))
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        self.engine.clear_finished();
+                                    }
+                                });
+                            });
+                            ui.add_space(6.0);
+
+                            for d in &finished {
+                                draw_download(
+                                    ui,
+                                    d,
+                                    self.speeds.get(&d.id).copied().unwrap_or(0.0),
+                                    &self.engine,
+                                    &p,
+                                );
+                            }
                         }
                     });
             });
@@ -2923,10 +3188,71 @@ pub fn fmt_speed(bps: f64) -> String {
     format!("{}/s", fmt_size(bps as u64))
 }
 
+pub fn fmt_eta(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{gradient_job, sample_gradient, Palette};
+    use super::{fmt_eta, gradient_job, sample_gradient, sort_downloads_for_display, Palette};
+    use crate::engine::{DownloadSnapshot, MediaFormat, Status};
     use eframe::egui::{Color32, FontId};
+    use std::path::PathBuf;
+
+    fn mock_snap(id: u64, status: Status, added: u64, finished: Option<u64>) -> DownloadSnapshot {
+        DownloadSnapshot {
+            id,
+            url: format!("https://example.com/{id}.bin"),
+            final_url: None,
+            filename: format!("{id}.bin"),
+            forced_name: None,
+            dest_dir: PathBuf::from("/tmp"),
+            dest_path: format!("/tmp/{id}.bin"),
+            total_size: Some(100),
+            downloaded: 50,
+            speed_bps: 0.0,
+            status,
+            error: None,
+            connections: 8,
+            retries_total: 0,
+            added_unix: added,
+            finished_unix: finished,
+            referrer: None,
+            cookies: None,
+            headers: Vec::new(),
+            sha256: None,
+            format: MediaFormat::Direct,
+        }
+    }
+
+    #[test]
+    fn finished_downloads_sort_to_bottom() {
+        let mut list = vec![
+            mock_snap(1, Status::Completed, 10, Some(100)),
+            mock_snap(2, Status::Paused, 20, None),
+            mock_snap(3, Status::Downloading, 30, None),
+            mock_snap(4, Status::Completed, 40, Some(200)),
+            mock_snap(5, Status::Queued, 50, None),
+            mock_snap(6, Status::Canceled, 60, Some(150)),
+        ];
+        sort_downloads_for_display(&mut list);
+        let ids: Vec<u64> = list.iter().map(|d| d.id).collect();
+        // Active newest-first (5, 3), then Paused/Failed (2), then Finished most-recent-first (4, 6, 1)
+        assert_eq!(ids, vec![5, 3, 2, 4, 6, 1]);
+    }
+
+    #[test]
+    fn formats_eta_cleanly() {
+        assert_eq!(fmt_eta(42), "42s");
+        assert_eq!(fmt_eta(125), "2m 05s");
+        assert_eq!(fmt_eta(3720), "1h 02m");
+    }
 
     #[test]
     fn gradient_interpolates_endpoints_and_midpoint() {

@@ -2,7 +2,7 @@
 ; Build with: makensis /DVERSION=1.0.3 packaging/windows/installer.nsi
 
 !ifndef VERSION
-  !define VERSION "1.0.5"
+  !define VERSION "1.0.6"
 !endif
 
 !define APP_NAME "OpenDownloader"

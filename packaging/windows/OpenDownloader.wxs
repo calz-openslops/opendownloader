@@ -1,0 +1,95 @@
+<!-- OpenDownloader Windows MSI Installer (WiX v5)
+     Build with: wix build packaging/windows/OpenDownloader.wxs -arch x64 -d Version=1.0.6 -o dist/OpenDownloader-1.0.6-windows-x64.msi -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="OpenDownloader"
+    Manufacturer="openslops"
+    Version="$(var.Version).0"
+    UpgradeCode="7B9E2E4D-6A31-4F8B-9C52-1D4E8F0A3B6C"
+    Scope="perMachine">
+
+    <SummaryInformation
+      Description="OpenDownloader — Fast, robust, multithreaded download manager"
+      Manufacturer="openslops" />
+
+    <MajorUpgrade
+      DowngradeErrorMessage="A newer version of [ProductName] is already installed."
+      AllowSameVersionUpgrades="yes" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="OpenDownloaderIcon.ico" SourceFile="icons\opendownloader.ico" />
+    <Property Id="ARPPRODUCTICON" Value="OpenDownloaderIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://openslops.com" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="OpenDownloader">
+        <Directory Id="BinFolder" Name="bin" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppProgramsFolder" Name="OpenDownloader" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="MainFeature" Title="OpenDownloader" Level="1">
+      <ComponentGroupRef Id="AppComponents" />
+      <ComponentGroupRef Id="MediaBinComponents" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="AppComponents" Directory="INSTALLFOLDER">
+      <Component Id="MainExeComponent">
+        <File Id="OpenDownloaderExe" Source="target\release\opendownloader.exe" KeyPath="yes">
+          <Shortcut
+            Id="StartMenuShortcut"
+            Directory="AppProgramsFolder"
+            Name="OpenDownloader"
+            Description="Fast, robust, multithreaded download manager"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="OpenDownloaderIcon.ico"
+            Advertise="yes" />
+          <Shortcut
+            Id="DesktopShortcut"
+            Directory="DesktopFolder"
+            Name="OpenDownloader"
+            Description="Fast, robust, multithreaded download manager"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="OpenDownloaderIcon.ico"
+            Advertise="yes" />
+        </File>
+      </Component>
+
+      <Component Id="AppIconComponent">
+        <File Id="AppIconFile" Source="icons\opendownloader.ico" KeyPath="yes" />
+      </Component>
+
+      <Component Id="ReadmeComponent">
+        <File Id="ReadmeFile" Source="README.md" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="MediaBinComponents" Directory="BinFolder">
+      <Component Id="YtDlpComponent">
+        <File Id="YtDlpExe" Source="bundled-bin\windows\yt-dlp.exe" KeyPath="yes" />
+      </Component>
+
+      <Component Id="FfmpegComponent">
+        <File Id="FfmpegExe" Source="bundled-bin\windows\ffmpeg.exe" KeyPath="yes" />
+      </Component>
+
+      <Component Id="FfprobeComponent">
+        <File Id="FfprobeExe" Source="bundled-bin\windows\ffprobe.exe" KeyPath="yes" />
+      </Component>
+
+      <Component Id="DenoComponent">
+        <File Id="DenoExe" Source="bundled-bin\windows\deno.exe" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

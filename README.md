@@ -52,6 +52,7 @@ Download prebuilt packages from **[GitHub Releases](https://github.com/calz-open
   - Any Linux distro: `.AppImage` (`chmod +x` and run) or `.tar.gz`
 - **Windows:**
   - Installer: `OpenDownloader-*-windows-x64-setup.exe`
+  - Enterprise / GPO / Intune MSI: `OpenDownloader-*-windows-x64.msi` (`msiexec /i OpenDownloader-*-windows-x64.msi /qn`)
   - Portable: `OpenDownloader-*-windows-x64-portable.zip`
 - **Optional media tools:** Install `ffmpeg` (`sudo apt install ffmpeg` on Debian/Ubuntu or `winget install Gyan.FFmpeg` on Windows) for MP3 conversion and 1080p/4K merging, plus `deno` or `node >= 22` for YouTube JS challenges.
 

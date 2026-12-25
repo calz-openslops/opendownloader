@@ -438,6 +438,10 @@ impl Engine {
         self.inner.settings.lock().unwrap().clone()
     }
 
+    pub fn runtime_handle(&self) -> tokio::runtime::Handle {
+        self.inner.handle.clone()
+    }
+
     /// Add a download and start it. Returns the assigned id.
     pub fn add(&self, opts: AddOptions) -> u64 {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);

@@ -159,7 +159,7 @@ jobs:
           path: dist/*
 
   windows:
-    name: Package Windows (NSIS installer & portable zip)
+    name: Package Windows (NSIS installer, MSI & portable zip)
     needs: meta
     runs-on: windows-latest
     steps:
@@ -235,11 +235,12 @@ jobs:
           }
           Get-ChildItem $outDir
 
-      - name: Build NSIS installer & portable zip
+      - name: Build NSIS installer, MSI package & portable zip
         shell: pwsh
         env:
           VERSION: ${{ needs.meta.outputs.version }}
         run: |
+          $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $makensis = if (Get-Command makensis -ErrorAction SilentlyContinue) {
             "makensis"
@@ -248,6 +249,24 @@ jobs:
           }
           & $makensis "/DVERSION=$env:VERSION" packaging/windows/installer.nsi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Build enterprise-deployable 64-bit MSI via WiX v5
+          $wixTools = Join-Path $env:USERPROFILE ".dotnet\tools"
+          if (Test-Path $wixTools) {
+            $env:PATH = "$wixTools;$env:PATH"
+          }
+          if (-not (Get-Command wix -ErrorAction SilentlyContinue)) {
+            dotnet tool install --global wix --version 5.0.2
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $env:PATH = "$wixTools;$env:PATH"
+          }
+          wix --version
+          $msiOut = "dist\OpenDownloader-$env:VERSION-windows-x64.msi"
+          wix build packaging\windows\OpenDownloader.wxs -arch x64 -d "Version=$env:VERSION" -o $msiOut
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path $msiOut) -or (Get-Item $msiOut).Length -lt 1000000) {
+            throw "MSI package missing or unexpectedly small: $msiOut"
+          }
 
           $stage = "opendownloader-$env:VERSION-windows-x64"
           New-Item -ItemType Directory -Force -Path "$stage\bin" | Out-Null

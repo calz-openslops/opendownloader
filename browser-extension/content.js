@@ -11,7 +11,7 @@
   if (!api || !api.runtime) return;
 
   let enabled = true;
-  let autoIntercept = false;
+  let autoIntercept = true;
   let siteIgnored = false;
   let dismissed = false;
   let activeVideo = null;
@@ -31,9 +31,9 @@
   }
 
   try {
-    api.storage.local.get({ floatingButton: true, autoIntercept: false }).then((s) => {
+    api.storage.local.get({ floatingButton: true, autoIntercept: true }).then((s) => {
       enabled = s.floatingButton !== false;
-      autoIntercept = !!s.autoIntercept;
+      autoIntercept = s.autoIntercept !== false;
       if (!enabled && hostEl) hostEl.style.display = "none";
     }).catch(() => {});
     if (api.storage.onChanged) {
@@ -43,7 +43,7 @@
           if (!enabled && hostEl) hostEl.style.display = "none";
         }
         if (changes.autoIntercept) {
-          autoIntercept = !!changes.autoIntercept.newValue;
+          autoIntercept = changes.autoIntercept.newValue !== false;
         }
         if (changes.ignoredSites) {
           refreshIgnoredState();
